@@ -48,6 +48,7 @@ const io = new Server(server, {
 });
 global.io = io; 
 app.set('socketio', io); 
+app.set('io', io); 
 
 const driverLocationsMemoria = {}; 
 
@@ -110,30 +111,40 @@ app.use((err, req, res, next) => {
 // =========================================================
 
 const shouldSkipLimit = (req) => {
-    // 🟢 MELHORIA: Aceita localhost com IPv4 e IPv6
+    // Aceita localhost com IPv4 e IPv6
     if (req.ip === '127.0.0.1' || req.ip === '::1' || req.ip.includes('127.0.0.1')) return true;
     if (process.env.NODE_ENV === 'development') return true;
-    if (req.originalUrl.includes('/webhooks')) return true;
-    
-    const MEU_IP_ESPECIFICO = '192.168.0.105'; 
-    if (req.ip === MEU_IP_ESPECIFICO) return true;
 
-    // 🚀 O PULO DO GATO: O Admin passa livre!
-    if (req.headers.authorization && req.headers.authorization.startsWith('Bearer ')) {
-        return true;
-    }
+    // 🔒 SEGURANÇA: as rotas de sincronização e de caixa do PDV já exigem token
+    // válido; são isentas do limite por IP só para não travar um caixa movimentado.
+    // (Antes, QUALQUER header "Authorization: Bearer" — mesmo inválido — ou a
+    // string "/webhooks" na URL pulava o limite, abrindo força bruta de login.)
+    if (req.path.startsWith('/api/sync') || req.path.startsWith('/sync') ||
+        req.path.startsWith('/api/pdv') || req.path.startsWith('/pdv')) return true;
 
-    return false; // Se chegou aqui, é visitante da loja. Cai no limite normal.
+    return false;
 };
 
 const globalLimiter = rateLimit({
     windowMs: 15 * 60 * 1000, // 15 minutos
-    max: 300, // 🟢 AUMENTADO PARA 3000! Garante que clientes no Wi-Fi da loja não sejam bloqueados
+    max: 2000, // Generoso para loja/admin no mesmo IP; apenas barra flood/abuso.
     message: { message: "Muitas requisições, tente mais tarde." },
-    standardHeaders: true, 
+    standardHeaders: true,
     legacyHeaders: false,
-    skip: shouldSkipLimit 
+    skip: shouldSkipLimit
 });
+
+// 🔒 SEGURANÇA: limite estrito nas rotas de login/senha (anti força bruta).
+const loginLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 20,
+    message: { message: "Muitas tentativas de login. Tente novamente em alguns minutos." },
+    standardHeaders: true,
+    legacyHeaders: false,
+    skip: (req) => (req.ip === '127.0.0.1' || req.ip === '::1' || (req.ip && req.ip.includes('127.0.0.1')))
+});
+const CAMINHOS_LOGIN = ['store-login', 'staff-login', 'admin-login', 'google-login', 'forgot-password', 'reset-password']
+    .flatMap(r => [`/api/usuarios/${r}`, `/usuarios/${r}`]);
 
 // =========================================================
 // 🌐 ROTAS PÚBLICAS GERAIS (Fora do controle de Tenant)
@@ -350,6 +361,7 @@ app.post(['/api/sync/movimento', '/sync/movimento'], async (req, res) => {
         });
 
         const processados = [];
+        const erros = [];
 
         for (const item of lote) {
             try {
@@ -369,6 +381,19 @@ app.post(['/api/sync/movimento', '/sync/movimento'], async (req, res) => {
                     }
 
                     const totalLiquido = Number(venda.valor_total || 0);
+                    const descPag = venda.descricao_pagamento || (Array.isArray(venda.pagamentos) && venda.pagamentos.length > 0 ? venda.pagamentos.map(p => p.descricao || 'DINHEIRO').join(' + ') : 'DINHEIRO');
+
+                    // Idempotência: verifica se esta venda já foi gravada no MySQL anteriormente
+                    if (item.registro_id) {
+                        const pedidoExistente = await prisma.pedidos.findFirst({
+                            where: { sync_id: String(item.registro_id) }
+                        });
+                        if (pedidoExistente) {
+                            console.log(`[SYNC DESKTOP] ℹ️ Venda ${item.registro_id} já cadastrada no MySQL (Pedido ID: ${pedidoExistente.id_pedido}). Confirmando sincronização.`);
+                            processados.push(item.id);
+                            continue;
+                        }
+                    }
 
                     // Cria o pedido no MySQL
                     const novoPedido = await prisma.pedidos.create({
@@ -380,7 +405,7 @@ app.post(['/api/sync/movimento', '/sync/movimento'], async (req, res) => {
                             preco_itens: totalLiquido,
                             preco_frete: 0,
                             preco_total: totalLiquido,
-                            metodo_pagamento: venda.descricao_pagamento || 'DINHEIRO',
+                            metodo_pagamento: descPag,
                             status_pagamento: 'PAGO',
                             status_entrega: 'Entregue',
                             canal_venda: 'PDV',
@@ -388,24 +413,44 @@ app.post(['/api/sync/movimento', '/sync/movimento'], async (req, res) => {
                             sincronizado_cloud: true,
                             data_pedido: new Date(venda.data_hora || Date.now()),
                             pedido_items: {
-                                create: (venda.itens || []).map(it => ({
-                                    id_produto: it.id && !isNaN(Number(it.id)) ? Number(it.id) : null,
-                                    nome: it.nome || 'Produto',
-                                    quantidade: Number(it.quantidade || 1),
-                                    preco: Number(it.preco || 0),
-                                    id_tenant: id_tenant
-                                }))
+                                create: (venda.itens || []).map(it => {
+                                    const rawId = it.id || it.produto_id;
+                                    const prodId = rawId && !isNaN(Number(rawId)) ? Number(rawId) : null;
+                                    return {
+                                        id_produto: prodId,
+                                        nome: it.nome || it.descricao || 'Produto',
+                                        quantidade: Number(it.quantidade || 1),
+                                        preco: Number(it.preco ?? it.preco_unitario ?? 0),
+                                        id_tenant: id_tenant,
+                                        observacao: it.observacao || null,
+                                        complementos: it.complementos && it.complementos.length > 0 ? it.complementos : undefined
+                                    };
+                                })
                             }
                         }
                     });
 
-                    // Dá baixa no estoque de cada produto vendido
+                    // Dá baixa no estoque de cada produto vendido e seus complementos/opções
                     for (const it of (venda.itens || [])) {
-                        if (it.id && !isNaN(Number(it.id))) {
+                        const rawId = it.id || it.produto_id;
+                        const qtdPrincipal = Number(it.quantidade || 1);
+                        if (rawId && !isNaN(Number(rawId))) {
                             await prisma.produtos.updateMany({
-                                where: { id_produto: Number(it.id), id_tenant },
-                                data: { estoque: { decrement: Number(it.quantidade || 1) } }
+                                where: { id_produto: Number(rawId), id_tenant },
+                                data: { estoque: { decrement: qtdPrincipal } }
                             }).catch(() => {});
+                        }
+                        if (it.complementos && Array.isArray(it.complementos)) {
+                            for (const comp of it.complementos) {
+                                const compId = Number(comp.id_produto_add);
+                                const compQtd = (Number(comp.quantidade) || 1) * qtdPrincipal;
+                                if (compId && !isNaN(compId)) {
+                                    await prisma.produtos.updateMany({
+                                        where: { id_produto: compId, id_tenant },
+                                        data: { estoque: { decrement: compQtd } }
+                                    }).catch(() => {});
+                                }
+                            }
                         }
                     }
 
@@ -418,9 +463,10 @@ app.post(['/api/sync/movimento', '/sync/movimento'], async (req, res) => {
                     }
 
                     // 🪑 Libera a Mesa e finaliza comanda associada caso a venda tenha vindo de uma mesa
-                    if (venda.origem_mesa) {
+                    const origemMesa = venda.origem_mesa || ((venda.origem_mesa_id || venda.origem_mesa_nome) ? { id_mesa: venda.origem_mesa_id, nome: venda.origem_mesa_nome } : null);
+                    if (origemMesa) {
                         try {
-                            const om = venda.origem_mesa;
+                            const om = origemMesa;
                             if (om.id_pedido && Number(om.id_pedido) > 0) {
                                 await prisma.pedidos.updateMany({
                                     where: { id_pedido: Number(om.id_pedido), id_tenant },
@@ -439,9 +485,9 @@ app.post(['/api/sync/movimento', '/sync/movimento'], async (req, res) => {
                                     data: { status: 'LIVRE', mesa_agrupada: null }
                                 }).catch(() => {});
                             }
-                            if (app.get('io')) {
-                                app.get('io').emit('ATUALIZAR_MESAS', { id_tenant });
-                                app.get('io').emit('ATUALIZAR_COMANDAS', { id_tenant });
+                            if (global.io) {
+                                global.io.emit('ATUALIZAR_MESAS', { id_tenant });
+                                global.io.emit('ATUALIZAR_COMANDAS', { id_tenant });
                             }
                         } catch (errMesa) {
                             console.error('[SYNC MESA ERROR]:', errMesa.message);
@@ -451,26 +497,44 @@ app.post(['/api/sync/movimento', '/sync/movimento'], async (req, res) => {
                     // 🧾 Emissão Fiscal Automática (NFC-e) para SEFAZ e registro na tabela fiscal_notas (Notas de Saída)
                     if (venda.modo_fiscal !== 'NAO_FISCAL') {
                         try {
-                            const itensParaFiscal = (venda.itens || []).map(it => ({
-                                id_produto: it.id && !isNaN(Number(it.id)) ? Number(it.id) : null,
-                                quantidade: Number(it.quantidade || 1),
-                                preco: Number(it.preco || 0)
-                            }));
+                            const itensParaFiscal = (venda.itens || []).map(it => {
+                                const rawId = it.id || it.produto_id;
+                                return {
+                                    id_produto: rawId && !isNaN(Number(rawId)) ? Number(rawId) : null,
+                                    nome: it.nome || it.descricao || 'Produto',
+                                    quantidade: Number(it.quantidade || 1),
+                                    preco: Number(it.preco ?? it.preco_unitario ?? 0)
+                                };
+                            });
 
                             await processarEmissaoFiscalVendaPDV({
                                 id_tenant,
                                 pedido: novoPedido,
                                 itensParaSalvar: itensParaFiscal,
-                                metodo_pagamento: venda.descricao_pagamento || novoPedido.metodo_pagamento || 'DINHEIRO',
+                                metodo_pagamento: descPag,
+                                pagamentos: Array.isArray(venda.pagamentos) ? venda.pagamentos : undefined,
                                 caixa_id: caixa ? caixa.id : null,
+                                serie_numero: venda.serie_nfce || (caixa ? caixa.numero_caixa : 1),
                                 cpf_cnpj_nota: venda.cpf_nota || null,
                                 tipo_documento_fiscal: 'NFCE',
-                                descontoVenda: 0
+                                descontoVenda: Number(venda.valor_desconto || 0),
+                                origem: 'DESKTOP',
+                                ambiente: 'EXE'
                             });
                             console.log(`[SYNC DESKTOP] 📜 NFC-e gerada e vinculada com sucesso ao Pedido ID: ${novoPedido.id_pedido} na tabela fiscal_notas.`);
                         } catch (fiscErr) {
                             console.warn(`[SYNC DESKTOP] ⚠️ Venda ${novoPedido.id_pedido} salva no banco, mas aviso fiscal:`, fiscErr.message);
                         }
+                    }
+
+                    if (global.io) {
+                        global.io.emit('novo_pedido', {
+                            id: novoPedido.id_pedido,
+                            id_tenant,
+                            total: totalLiquido,
+                            canal_venda: 'PDV',
+                            origem_criacao: 'DESKTOP'
+                        });
                     }
 
                     console.log(`[SYNC DESKTOP] ✅ Venda ${item.registro_id} inserida no MySQL com sucesso! Pedido ID: ${novoPedido.id_pedido}, Total: R$ ${totalLiquido}`);
@@ -662,16 +726,22 @@ app.post(['/api/sync/movimento', '/sync/movimento'], async (req, res) => {
                     processados.push(item.id);
                 }
             } catch (itemErr) {
-                console.error(`[SYNC ITEM ERROR] Falha no item ${item.id}:`, itemErr);
-                processados.push(item.id);
+                if (itemErr.code === 'P2002' && (itemErr.meta?.target?.includes('sync_id') || String(itemErr.message).includes('pedidos_sync_id_key'))) {
+                    console.log(`[SYNC DESKTOP] ℹ️ Venda ${item.registro_id} já gravada no MySQL (conflito P2002 tratado com sucesso). Confirmando.`);
+                    processados.push(item.id);
+                } else {
+                    console.error(`[SYNC ITEM ERROR] Falha no item ${item.id}:`, itemErr);
+                    erros.push({ id: item.id, erro: itemErr.message });
+                }
             }
         }
 
         return res.json({
-            success: true,
+            success: erros.length === 0 || processados.length > 0,
             message: `Lote de ${processados.length} movimentações sincronizado com sucesso no MySQL!`,
             total_processados: processados.length,
-            ids_confirmados: processados
+            ids_confirmados: processados,
+            erros
         });
     } catch (err) {
         console.error("[SYNC DESKTOP ERROR]:", err);
@@ -686,6 +756,7 @@ app.all(['/api/sync/catalogo', '/sync/catalogo'], obterCargaSyncCaixa);
 // ✅ ROTAS PRINCIPAIS SAAS (Painel e Loja Virtual)
 // =========================================================
 // APLICA O LIMITER AQUI. ELE VAI FILTRAR QUEM ENTRA E QUEM PASSA DIRETO.
+app.use(CAMINHOS_LOGIN, loginLimiter); // 🔒 limite estrito de login antes do router
 app.use('/api', globalLimiter, tenantResolver, apiRoutes);
 app.use('/', globalLimiter, tenantResolver, apiRoutes);
 

@@ -15,6 +15,7 @@ import {
     getContaPagarById,
     getContaReceberById,
     getDRE,
+    getRelatorioFlashCaixa,
 } from '../controllers/financialController.js';
 
 const router = express.Router();
@@ -33,6 +34,9 @@ router.get('/transactions', protect, requirePermission('FINANCEIRO_VIEW'), getRe
 router.get('/financeiro', protect, requirePermission('FINANCEIRO_VIEW'), getRelatorioTransacoes); 
 
 router.get('/dre', protect, requirePermission('FINANCEIRO_VIEW'), getDRE);
+
+// ⚡ Relatório Flash de Caixa (Vendas, Métodos, Operadores, Caixas e Horários)
+router.get('/flash-caixa', protect, requirePermission('FINANCEIRO_VIEW'), getRelatorioFlashCaixa);
 
 
 // ============================================================

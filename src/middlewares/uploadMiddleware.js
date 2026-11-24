@@ -6,11 +6,14 @@ const storage = multer.memoryStorage();
 
 // Filtro para garantir que apenas arquivos de imagem sejam aceitos
 const fileFilter = (req, file, cb) => {
-    if (file.mimetype.startsWith('image/')) {
+    // 🔒 SEGURANÇA: aceita imagens, mas bloqueia SVG (pode conter script → XSS
+    // armazenado quando servido no mesmo domínio).
+    const bloqueados = ['image/svg+xml'];
+    if (file.mimetype.startsWith('image/') && !bloqueados.includes(file.mimetype)) {
         cb(null, true); // Aceita o arquivo
     } else {
         // Rejeita o arquivo com uma mensagem de erro
-        cb({ message: 'Apenas arquivos de imagem são permitidos (png, jpg, etc.)!' }, false);
+        cb({ message: 'Apenas imagens são permitidas (png, jpg, webp). SVG não é aceito.' }, false);
     }
 };
 

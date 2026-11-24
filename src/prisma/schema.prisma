@@ -1,5 +1,6 @@
 generator client {
-  provider = "prisma-client-js"
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "debian-openssl-3.0.x"]
 }
 
 datasource db {
@@ -2199,6 +2200,11 @@ model fiscal_notas {
   xml_assinado          String?                  @db.LongText
   xml_autorizado        String?                  @db.LongText
 
+  // Campos adicionais Calculadora RTC (Reforma Tributária LC 214/2025)
+  rtc_payload           Json?
+  rtc_versao            String?                  @db.VarChar(20)
+  rtc_estado            String?                  @db.VarChar(30)
+
   itens                 fiscal_nota_itens[]
   referenciados         fiscal_documentos_referenciados[]
   serie                 fiscal_series            @relation(fields: [serie_id], references: [id])
@@ -2211,6 +2217,23 @@ model fiscal_notas {
   @@unique([tenant_id, estabelecimento_id, modelo, serie_id, numero])
   @@index([tenant_id])
   @@index([id_pedido])
+}
+
+model fiscal_rtc_calculos {
+  id               String       @id @default(uuid())
+  tenant_id        String
+  nota_id          String?
+  operacao_id      String?
+  versao_calc      String?      @db.VarChar(20)
+  estado           String?      @db.VarChar(30)
+  memoria_calculo  String?      @db.LongText
+  avisos           String?      @db.Text
+  tempo_ms         Int?
+  criado_em        DateTime     @default(now())
+
+  @@map("fiscal_rtc_calculos")
+  @@index([tenant_id])
+  @@index([nota_id])
 }
 
 enum TipoEventoFiscal {

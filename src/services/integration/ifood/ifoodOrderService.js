@@ -10,10 +10,20 @@ const IFOOD_API = 'https://merchant-api.ifood.com.br';
 // 🟢 1. O MOTOR DE POLLING (Roda no background a cada 30 segundos)
 // =====================================================================
 export const lerFilaDeEventos = async (tenantId) => {
-    const token = await getValidIfoodToken(tenantId);
-    const headers = { Authorization: `Bearer ${token}` };
-
     try {
+        const authData = await prisma.ifoodAuth.findFirst({
+            where: { id_tenant: tenantId }
+        });
+        if (!authData || !authData.merchantId) return [];
+
+        const token = await getValidIfoodToken(tenantId);
+        const headers = {
+            'Authorization': `Bearer ${token}`,
+            'x-polling-merchants': authData.merchantId,
+            'User-Agent': 'AzunSystem/1.0',
+            'Accept': 'application/json'
+        };
+
         // 1. Pergunta pro iFood: "Tem evento novo pra essa loja?"
         const { data: eventos } = await axios.get(`${IFOOD_API}/order/v1.0/events:polling`, { headers });
 
@@ -50,8 +60,11 @@ export const lerFilaDeEventos = async (tenantId) => {
 
     } catch (error) {
         if (error.response?.status === 204) return []; // 204 = Sem eventos novos (Normal)
-        console.error(`[iFood Polling] Erro Tenant ${tenantId}:`, error.response?.data || error.message);
-        throw error;
+        const errMsg = typeof error.response?.data === 'string' && error.response.data.includes('<TITLE>')
+            ? `WAF iFood bloqueou requisição (HTTP ${error.response.status})`
+            : (error.response?.data?.message || error.message);
+        console.warn(`[iFood Polling] Tenant ${tenantId}: ${errMsg}`);
+        return [];
     }
 };
 

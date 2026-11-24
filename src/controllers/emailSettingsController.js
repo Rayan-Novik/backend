@@ -99,6 +99,15 @@ export const updateEmailConfig = async (req, res, next) => {
 export const getConfigByKey = async (req, res, next) => {
     try {
         const { key } = req.params;
+
+        // 🔒 SEGURANÇA: não devolver segredos por esta rota genérica, mesmo logado.
+        // Bloqueia chaves cujo nome indica credencial/segredo (tokens de gateway,
+        // SMTP, chaves privadas, CSC etc.).
+        const PADROES_SENSIVEIS = /(secret|token|senha|password|pass|api[_-]?key|client[_-]?secret|private|pfx|certificado|csc|webhook|access[_-]?token|mercadopago|stripe|asaas|cielo|cloudinary|groq|gemini|smtp)/i;
+        if (PADROES_SENSIVEIS.test(key)) {
+            return res.status(403).json({ message: 'Esta configuração não pode ser lida por aqui.' });
+        }
+
         const valor = await ConfiguracaoModel.get(key, req.tenantId);
         res.json({ valor });
     } catch (error) {

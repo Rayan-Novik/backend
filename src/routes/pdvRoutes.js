@@ -22,6 +22,7 @@ import {
     obterCargaSyncCaixa,
     vincularCaixaPDV,
     obterMesasSync,
+    obterEntregasSync,
     liberarMesaCaixa,
     cancelarVendaPDV,
     obterModulosConfigPDV,
@@ -35,7 +36,8 @@ import {
     iniciarSessaoCaixa,
     assumirSessaoCaixa,
     heartbeatSessaoCaixa,
-    encerrarSessaoCaixa
+    encerrarSessaoCaixa,
+    obterComposicoesProdutoPDV
 } from '../controllers/vendaslocais/pdvController.js';
 
 import { protect } from '../middlewares/authMiddleware.js';
@@ -76,8 +78,10 @@ router.delete('/caixas/:id', protect, requirePermission('PDV_ACCESS'), excluirCa
 router.post('/caixas/:id/regerar-token', protect, requirePermission('PDV_ACCESS'), regerarTokenCaixaPDV);
 router.post('/caixas/disparar-carga', protect, requirePermission('PDV_ACCESS'), dispararCargaCaixasPDV);
 router.get('/caixas/carga-sync', obterCargaSyncCaixa);
+router.get('/produtos/:id/composicoes', protect, requirePermission('PDV_ACCESS'), obterComposicoesProdutoPDV);
 router.post('/caixas/vincular', vincularCaixaPDV);
 router.get('/caixas/mesas', obterMesasSync);
+router.get('/caixas/entregas', obterEntregasSync);
 router.post('/caixas/mesas/liberar', liberarMesaCaixa);
 router.get('/caixas/modulos', obterModulosConfigCaixaPublico);
 router.get('/modulos-config', protect, requirePermission('PDV_ACCESS'), obterModulosConfigPDV);

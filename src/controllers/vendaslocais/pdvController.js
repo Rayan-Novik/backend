@@ -965,11 +965,11 @@ export const receberSaldoPendente = async (req, res, next) => {
 
             if (conta) {
                 await tx.financeiro_contas_receber.update({
-                    where: { id_conta: conta.id_conta },
+                    where: { id: conta.id },
                     data: {
                         saldo_restante: 0,
                         status: 'PAGO',
-                        data_recebimento: new Date()
+                        data_liquidacao: new Date()
                     }
                 });
             }
@@ -1807,7 +1807,24 @@ export const dispararCargaCaixasPDV = async (req, res, next) => {
         // 1. Busca os produtos reais do tenant no MySQL
         const produtosDb = await prisma.produtos.findMany({
             where: { id_tenant: Number(id_tenant), ativo: true },
-            include: { categorias: true }
+            include: {
+                categorias: true,
+                grupos_complemento: {
+                    include: {
+                        complementos: {
+                            include: {
+                                produto_add: true
+                            }
+                        }
+                    },
+                    orderBy: { ordem: 'asc' }
+                },
+                composicao_pai: {
+                    include: {
+                        insumo: true
+                    }
+                }
+            }
         });
 
         // 2. Busca as categorias reais do tenant no MySQL
@@ -1855,7 +1872,43 @@ export const dispararCargaCaixasPDV = async (req, res, next) => {
             cst_pis: p.cst_pis_cofins || '07',
             aliquota_pis: Number(p.aliq_pis || 0),
             cst_cofins: p.cst_pis_cofins || '07',
-            aliquota_cofins: Number(p.aliq_cofins || 0)
+            aliquota_cofins: Number(p.aliq_cofins || 0),
+            composicoes: [
+                ...(p.grupos_complemento || []).map(g => ({
+                    id_grupo: g.id_grupo,
+                    nome: g.nome,
+                    minimo: Number(g.minimo || 0),
+                    maximo: Number(g.maximo || 1),
+                    ordem: Number(g.ordem || 0),
+                    tipo_grupo: g.tipo_grupo || 'CHOICE',
+                    opcoes: (g.complementos || []).map(c => ({
+                        id_complemento: c.id_complemento,
+                        id_produto_add: c.id_produto_add,
+                        nome: c.produto_add?.nome || 'Item Adicional',
+                        codigo_barras: c.produto_add?.id_externo || String(c.id_produto_add),
+                        preco_adicional: Number(c.preco_adicional || 0),
+                        minimo: Number(c.minimo || 0),
+                        maximo: Number(c.maximo || 1)
+                    }))
+                })),
+                ...((p.composicao_pai && p.composicao_pai.length > 0) ? [{
+                    id_grupo: 999000 + p.id_produto,
+                    nome: "Composição / Ingredientes",
+                    minimo: 0,
+                    maximo: p.composicao_pai.length,
+                    ordem: 99,
+                    tipo_grupo: 'COMBO',
+                    opcoes: p.composicao_pai.map(cp => ({
+                        id_complemento: 9990000 + cp.id_composicao,
+                        id_produto_add: cp.id_insumo,
+                        nome: cp.insumo?.nome || 'Ingrediente',
+                        codigo_barras: cp.insumo?.id_externo || String(cp.id_insumo),
+                        preco_adicional: 0.0,
+                        minimo: 0,
+                        maximo: 1
+                    }))
+                }] : [])
+            ]
         }));
 
         const categoriasFormatadas = categoriasDb.map(c => ({
@@ -1926,8 +1979,7 @@ export const dispararCargaCaixasPDV = async (req, res, next) => {
             include: {
                 pedidos: {
                     where: { 
-                        status_comanda: { in: ['ABERTO', 'ABERTA', 'EM_PREPARO', 'AGUARDANDO_PAGAMENTO', 'FECHANDO'] },
-                        status_pagamento: { not: 'CANCELADO' }
+                        status_comanda: { in: ['ABERTO', 'ABERTA', 'EM_PREPARO', 'AGUARDANDO_PAGAMENTO', 'FECHANDO'] }
                     },
                     orderBy: { id_pedido: 'desc' },
                     include: {
@@ -1945,7 +1997,8 @@ export const dispararCargaCaixasPDV = async (req, res, next) => {
             let pedidoAtivo = m.pedidos && m.pedidos.length > 0 ? m.pedidos[0] : null;
 
             let statusReal = m.status;
-            if (!pedidoAtivo || pedidoAtivo.status_pagamento === 'CANCELADO') {
+            const comandaAberta = pedidoAtivo && ['ABERTO', 'ABERTA', 'EM_PREPARO', 'AGUARDANDO_PAGAMENTO', 'FECHANDO'].includes(pedidoAtivo.status_comanda);
+            if (!pedidoAtivo || !comandaAberta) {
                 if (statusReal === 'OCUPADA') {
                     await prisma.mesas.update({
                         where: { id_mesa: m.id_mesa },
@@ -1988,7 +2041,7 @@ export const dispararCargaCaixasPDV = async (req, res, next) => {
         const configsDb = await prisma.configuracoes.findMany({
             where: {
                 id_tenant: Number(id_tenant),
-                chave: { in: ['HEADER_PRIMARY_COLOR', 'HEADER_SECONDARY_COLOR', 'LOGO_URL', 'FAVICON_URL', 'SITE_TITLE', 'PDV_MODULO_ENTREGAS_MAPA'] }
+                chave: { in: ['HEADER_PRIMARY_COLOR', 'HEADER_SECONDARY_COLOR', 'LOGO_URL', 'FAVICON_URL', 'SITE_TITLE', 'PDV_MODULO_ENTREGAS_MAPA', 'BTN_PRIMARY_BG', 'BTN_PRIMARY_TEXT'] }
             }
         });
         const aparenciaMap = {};
@@ -2010,10 +2063,14 @@ export const dispararCargaCaixasPDV = async (req, res, next) => {
             aparencia: {
                 cor_primaria: aparenciaMap.HEADER_PRIMARY_COLOR || '#0284c7',
                 cor_secundaria: aparenciaMap.HEADER_SECONDARY_COLOR || '#0369a1',
-                logo_url: aparenciaMap.LOGO_URL || '',
+                logo_url: aparenciaMap.LOGO_URL || empresaFormatada.logo_url || '',
                 favicon_url: aparenciaMap.FAVICON_URL || '',
-                titulo_site: aparenciaMap.SITE_TITLE || ''
+                titulo_site: aparenciaMap.SITE_TITLE || '',
+                btn_primary_bg: aparenciaMap.BTN_PRIMARY_BG || '',
+                btn_primary_text: aparenciaMap.BTN_PRIMARY_TEXT || '',
+                header_primary_color: aparenciaMap.HEADER_PRIMARY_COLOR || '#0284c7'
             },
+            configuracoes: aparenciaMap,
             total_produtos: produtosFormatados.length,
             total_categorias: categoriasFormatadas.length,
             total_formas: formasFormatadas.length,
@@ -2505,8 +2562,7 @@ export const obterMesasDbFormatadas = async (id_tenant) => {
         include: {
             pedidos: {
                 where: { 
-                    status_comanda: { in: ['ABERTO', 'ABERTA', 'EM_PREPARO', 'AGUARDANDO_PAGAMENTO', 'FECHANDO'] },
-                    status_pagamento: { not: 'CANCELADO' }
+                    status_comanda: { in: ['ABERTO', 'ABERTA', 'EM_PREPARO', 'AGUARDANDO_PAGAMENTO', 'FECHANDO'] }
                 },
                 orderBy: { id_pedido: 'desc' },
                 include: {
@@ -2525,7 +2581,8 @@ export const obterMesasDbFormatadas = async (id_tenant) => {
 
         // Se a mesa constar como OCUPADA mas não possuir pedido ativo real (ou se o pedido foi cancelado/finalizado), auto-repara para LIVRE
         let statusReal = m.status;
-        if (!pedidoAtivo || pedidoAtivo.status_pagamento === 'CANCELADO') {
+        const comandaAberta = pedidoAtivo && ['ABERTO', 'ABERTA', 'EM_PREPARO', 'AGUARDANDO_PAGAMENTO', 'FECHANDO'].includes(pedidoAtivo.status_comanda);
+        if (!pedidoAtivo || !comandaAberta) {
             if (statusReal === 'OCUPADA') {
                 await prisma.mesas.update({
                     where: { id_mesa: m.id_mesa },
@@ -2584,6 +2641,69 @@ export const obterMesasSync = async (req, res, next) => {
 
         const mesasFormatadas = await obterMesasDbFormatadas(id_tenant);
         res.json(mesasFormatadas);
+    } catch (err) {
+        next(err);
+    }
+};
+
+export const obterEntregasSync = async (req, res, next) => {
+    try {
+        const token = req.query.token || req.headers['x-token-caixa'];
+        let id_tenant = req.tenantId;
+        if (!id_tenant && token) {
+            const caixa = await prisma.pdv_caixas.findFirst({
+                where: { token_conexao: String(token) }
+            });
+            if (caixa) id_tenant = Number(caixa.tenant_id);
+        }
+        if (!id_tenant) {
+            return res.status(401).json({ error: "Token de caixa inválido ou ausente." });
+        }
+
+        const pedidos = await prisma.pedidos.findMany({
+            where: {
+                id_tenant: Number(id_tenant),
+                status_entrega: { notIn: ['Entregue', 'Cancelado', 'Cancelado por expiração'] },
+                OR: [
+                    { canal_venda: { in: ['DELIVERY', 'IFOOD', 'SITE', 'APP', 'whatsapp', 'ecommerce'] } },
+                    { metodo_envio: { in: ['Delivery', 'Entrega', 'delivery', 'entrega'] } }
+                ]
+            },
+            include: {
+                pedido_items: true
+            },
+            orderBy: { id_pedido: 'desc' },
+            take: 100
+        });
+
+        const entregasFormatadas = pedidos.map(p => {
+            const endereco = [
+                p.entrega_logradouro,
+                p.entrega_numero ? `nº ${p.entrega_numero}` : '',
+                p.entrega_complemento,
+                p.entrega_bairro,
+                p.entrega_cidade ? `${p.entrega_cidade}-${p.entrega_estado || ''}` : ''
+            ].filter(Boolean).join(', ');
+
+            return {
+                id: String(p.id_pedido),
+                pedido_id: p.sync_id || `PED-${p.id_pedido}`,
+                cliente_nome: p.nome_cliente_comanda || (p.id_usuario ? `Cliente #${p.id_usuario}` : 'Cliente Delivery'),
+                telefone: p.delivery_pin || '',
+                endereco: endereco || 'Endereço não informado',
+                bairro: p.entrega_bairro || '',
+                cidade: p.entrega_cidade || '',
+                complemento: p.entrega_complemento || '',
+                horario: p.prazo_entrega || (p.data_pedido ? new Date(p.data_pedido).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '--:--'),
+                entregador: p.nome_atendente || '--',
+                status: p.status_entrega || 'PENDENTE',
+                valor_total: Number(p.preco_total || 0),
+                tipo: 'ENTREGA',
+                observacao: p.metodo_pagamento ? `Pagamento: ${p.metodo_pagamento}` : ''
+            };
+        });
+
+        res.json(entregasFormatadas);
     } catch (err) {
         next(err);
     }
@@ -3207,5 +3327,75 @@ export const encerrarSessaoCaixa = async (req, res, next) => {
         res.json({ success: true, message: 'Sessão encerrada com sucesso.' });
     } catch (e) {
         next(e);
+    }
+};
+
+export const obterComposicoesProdutoPDV = async (req, res, next) => {
+    try {
+        const id_produto = Number(req.params.id);
+        const id_tenant = req.tenantId || (req.query.tenant_id ? Number(req.query.tenant_id) : null);
+
+        const grupos = await prisma.produto_grupos_complemento.findMany({
+            where: {
+                id_produto: id_produto,
+                ...(id_tenant ? { id_tenant: id_tenant } : {})
+            },
+            include: {
+                complementos: {
+                    include: {
+                        produto_add: true
+                    }
+                }
+            },
+            orderBy: { ordem: 'asc' }
+        });
+
+        const composicoesFormatadas = grupos.map(g => ({
+            id_grupo: g.id_grupo,
+            nome: g.nome,
+            minimo: Number(g.minimo || 0),
+            maximo: Number(g.maximo || 1),
+            ordem: Number(g.ordem || 0),
+            tipo_grupo: g.tipo_grupo || 'CHOICE',
+            opcoes: (g.complementos || []).map(c => ({
+                id_complemento: c.id_complemento,
+                id_produto_add: c.id_produto_add,
+                nome: c.produto_add?.nome || 'Item Adicional',
+                codigo_barras: c.produto_add?.id_externo || String(c.id_produto_add),
+                preco_adicional: Number(c.preco_adicional || 0),
+                minimo: Number(c.minimo || 0),
+                maximo: Number(c.maximo || 1)
+            }))
+        }));
+
+        // Se o produto tiver receita / insumos cadastrados (produto_composicao)
+        const receitaInsumos = await prisma.produto_composicao.findMany({
+            where: { id_produto_final: id_produto },
+            include: { insumo: true }
+        });
+
+        if (receitaInsumos && receitaInsumos.length > 0) {
+            composicoesFormatadas.push({
+                id_grupo: 999000 + id_produto,
+                nome: "Composição / Ingredientes",
+                minimo: 0,
+                maximo: receitaInsumos.length,
+                ordem: 99,
+                tipo_grupo: 'COMBO',
+                opcoes: receitaInsumos.map(cp => ({
+                    id_complemento: 9990000 + cp.id_composicao,
+                    id_produto_add: cp.id_insumo,
+                    nome: cp.insumo?.nome || 'Ingrediente',
+                    codigo_barras: cp.insumo?.id_externo || String(cp.id_insumo),
+                    preco_adicional: 0.0,
+                    minimo: 0,
+                    maximo: 1
+                }))
+            });
+        }
+
+        res.json({ success: true, id_produto, composicoes: composicoesFormatadas });
+    } catch (error) {
+        next(error);
     }
 };

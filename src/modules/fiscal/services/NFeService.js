@@ -5,6 +5,8 @@ import { getTrueDate } from '../shared/time-sync.js';
 import { decrypt } from '../shared/encryption.js';
 import { resolveFiscalProduct } from './ProductSyncService.js';
 import { fiscalEvents } from '../shared/events.js';
+import rtcService from '../rtc/rtcService.js';
+import rtcMapper from '../rtc/rtcMapper.js';
 
 export class NFeService {
   static async obterProximoNumeroSerie(tenant_id, estabelecimento_id, modelo, serieNumero = 1, serieId = null) {
@@ -274,6 +276,27 @@ export class NFeService {
       password: senhaStr
     };
 
+    // Integração Calculadora RTC (Reforma Tributária - LC 214/2025)
+    let rtcResultado = null;
+    try {
+      const notaObj = typeof notaFiscal !== 'undefined' ? notaFiscal : nota;
+      const tId = typeof tenantStr !== 'undefined' ? tenantStr : (notaObj?.tenant_id || '');
+      rtcResultado = await rtcService.calcularRtcParaNota(
+        notaObj,
+        payload.itens,
+        { tenant_id: tId, estabelecimento }
+      );
+      if (rtcResultado?.bloqueante && !rtcResultado.aplicar) {
+        throw new Error(rtcResultado.mensagem || 'Emissão bloqueada por inconsistência cadastral RTC');
+      }
+      if (rtcResultado?.aplicar) {
+        rtcMapper.aplicarResultado(payload, rtcResultado.dadosCalculo);
+      }
+    } catch (rtcErr) {
+      if (rtcResultado?.bloqueante) throw rtcErr;
+      console.warn('[NFeService] Alerta na integracao RTC:', rtcErr.message);
+    }
+
     const resPHP = await NFePhpAdapter.callAdapter('emitir', payload, configNFePHP, pfxBase64);
     if (resPHP.status === 'error') throw new Error(`Erro no SPED-NFE: ${resPHP.message}`);
 
@@ -304,7 +327,10 @@ export class NFeService {
         protocolo_autorizacao: protocolo,
         codigo_status_sefaz: statusSefaz ? String(statusSefaz) : null,
         motivo_status_sefaz: motivoSefaz,
-        status: finalStatus
+        status: finalStatus,
+        rtc_payload: rtcResultado?.dadosCalculo || null,
+        rtc_versao: rtcResultado?.dadosCalculo ? (process.env.RTC_VERSAO_ESPERADA || '1.6.1') : null,
+        rtc_estado: rtcResultado?.modo ? (rtcResultado.aplicar ? 'CALCULADO' : rtcResultado.modo.toUpperCase()) : null
       }
     });
 
@@ -666,6 +692,27 @@ export class NFeService {
       password: senhaStr
     };
 
+    // Integração Calculadora RTC (Reforma Tributária - LC 214/2025)
+    let rtcResultado = null;
+    try {
+      const notaObj = typeof notaFiscal !== 'undefined' ? notaFiscal : nota;
+      const tId = typeof tenantStr !== 'undefined' ? tenantStr : (notaObj?.tenant_id || '');
+      rtcResultado = await rtcService.calcularRtcParaNota(
+        notaObj,
+        payload.itens,
+        { tenant_id: tId, estabelecimento }
+      );
+      if (rtcResultado?.bloqueante && !rtcResultado.aplicar) {
+        throw new Error(rtcResultado.mensagem || 'Emissão bloqueada por inconsistência cadastral RTC');
+      }
+      if (rtcResultado?.aplicar) {
+        rtcMapper.aplicarResultado(payload, rtcResultado.dadosCalculo);
+      }
+    } catch (rtcErr) {
+      if (rtcResultado?.bloqueante) throw rtcErr;
+      console.warn('[NFeService] Alerta na integracao RTC:', rtcErr.message);
+    }
+
     const resPHP = await NFePhpAdapter.callAdapter('emitir', payload, configNFePHP, pfxBase64);
 
     if (resPHP.status === 'error') {
@@ -707,7 +754,10 @@ export class NFeService {
         motivo_status_sefaz: motivoSefaz,
         protocolo_autorizacao: protocolo,
         data_autorizacao: protocolo ? await getTrueDate() : null,
-        chave_acesso: chaveFinal
+        chave_acesso: chaveFinal,
+        rtc_payload: rtcResultado?.dadosCalculo || null,
+        rtc_versao: rtcResultado?.dadosCalculo ? (process.env.RTC_VERSAO_ESPERADA || '1.6.1') : null,
+        rtc_estado: rtcResultado?.modo ? (rtcResultado.aplicar ? 'CALCULADO' : rtcResultado.modo.toUpperCase()) : null
       }
     });
 

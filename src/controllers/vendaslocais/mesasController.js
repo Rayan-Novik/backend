@@ -34,8 +34,7 @@ export const listarMesas = async (req, res) => {
             include: {
                 pedidos: {
                     where: {
-                        status_comanda: { in: ['ABERTO', 'ABERTA', 'EM_PREPARO', 'AGUARDANDO_PAGAMENTO', 'FECHANDO'] },
-                        status_pagamento: { not: 'CANCELADO' }
+                        status_comanda: { in: ['ABERTO', 'ABERTA', 'EM_PREPARO', 'AGUARDANDO_PAGAMENTO', 'FECHANDO'] }
                     }
                 }
             },
