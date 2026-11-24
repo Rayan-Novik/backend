@@ -565,6 +565,8 @@ app.post(['/api/sync/movimento', '/sync/movimento'], async (req, res) => {
                     });
 
                     if (!caixaJaAberto) {
+                        const numCx = caixa ? caixa.numero_caixa : (Number(turnoData?.numero_caixa) || 1);
+                        const nomeCx = caixa ? (caixa.nome || `Caixa ${numCx}`) : `Caixa ${numCx}`;
                         caixaJaAberto = await prisma.caixa_pdv.create({
                             data: {
                                 id_tenant,
@@ -572,10 +574,11 @@ app.post(['/api/sync/movimento', '/sync/movimento'], async (req, res) => {
                                 saldo_inicial: saldoIni,
                                 saldo_sistema: saldoIni,
                                 status: 'ABERTO',
-                                data_abertura: new Date(turnoData?.data_abertura || Date.now())
+                                data_abertura: new Date(turnoData?.data_abertura || Date.now()),
+                                observacoes: `CAIXA_NUMERO:${numCx}|CAIXA_NOME:${nomeCx}${caixa?.id ? `|CAIXA_ID:${caixa.id}` : ''}`
                             }
                         });
-                        console.log(`[SYNC DESKTOP] 🔓 Turno aberto registrado no MySQL! Caixa ID: ${caixaJaAberto.id_caixa}, Saldo: R$ ${saldoIni}`);
+                        console.log(`[SYNC DESKTOP] 🔓 Turno aberto registrado no MySQL! Caixa #${numCx} (Sessão ID: ${caixaJaAberto.id_caixa}), Saldo: R$ ${saldoIni}`);
                     } else {
                         console.log(`[SYNC DESKTOP] ℹ️ Caixa já se encontra ABERTO no MySQL (ID: ${caixaJaAberto.id_caixa}). Mantendo turno ativo.`);
                     }

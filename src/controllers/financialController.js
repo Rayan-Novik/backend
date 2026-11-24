@@ -534,13 +534,66 @@ export const getRelatorioFlashCaixa = async (req, res) => {
         const startIso = new Date(`${sDate}T${startHour || '00:00'}:00`);
         const endIso = new Date(`${eDate}T${endHour || '23:59'}:59.999`);
 
+        // 1. Busca os Terminais Físicos de Caixa (Caixa 1, Caixa 2, ...)
+        const caixasTerminais = await prisma.pdv_caixas.findMany({
+            where: { tenant_id: String(id_tenant) },
+            orderBy: { numero_caixa: 'asc' }
+        });
+
+        // 2. Opções de Caixas para o Select do Filtro
+        let opcoesCaixas = [];
+        if (caixasTerminais && caixasTerminais.length > 0) {
+            opcoesCaixas = caixasTerminais.map(c => ({
+                id_caixa: c.numero_caixa,
+                numero_caixa: c.numero_caixa,
+                id: c.numero_caixa,
+                nome: c.nome ? `${c.nome} (Caixa ${c.numero_caixa})` : `Caixa ${c.numero_caixa}`
+            }));
+        } else {
+            opcoesCaixas = [
+                { id_caixa: 1, numero_caixa: 1, id: 1, nome: 'Caixa 1 - Principal' }
+            ];
+        }
+
         const parsedIdCaixa = parseInt(id_caixa, 10);
         const filtrarCaixa = !isNaN(parsedIdCaixa) && parsedIdCaixa > 0 && String(id_caixa).toUpperCase() !== 'TODOS' && String(id_caixa).toUpperCase() !== 'ALL';
 
         const parsedIdOperador = parseInt(id_operador, 10);
         const filtrarOperador = !isNaN(parsedIdOperador) && parsedIdOperador > 0 && String(id_operador).toUpperCase() !== 'TODOS' && String(id_operador).toUpperCase() !== 'ALL';
 
-        // Filtro de Pedidos (Vendas)
+        // Helper para extrair o número do caixa de uma sessão de caixa
+        const extrairNumeroCaixa = (cx) => {
+            if (cx.observacoes) {
+                const match = cx.observacoes.match(/CAIXA_NUMERO:(\d+)/);
+                if (match) return parseInt(match[1], 10);
+            }
+            if (caixasTerminais.length === 1) return caixasTerminais[0].numero_caixa;
+            return 1; // Padrão Caixa 1
+        };
+
+        // 3. Busca sessões no período
+        let whereCaixas = { id_tenant };
+        if (filtrarOperador) {
+            whereCaixas.id_usuario = parsedIdOperador;
+        }
+
+        const todasSessoes = await prisma.caixa_pdv.findMany({
+            where: whereCaixas,
+            include: {
+                funcionarios: { select: { id_funcionario: true, nome_completo: true } }
+            },
+            orderBy: { data_abertura: 'desc' }
+        });
+
+        // Filtra por número de caixa individual se selecionado
+        const caixasSessao = todasSessoes.filter(cx => {
+            if (!filtrarCaixa) return true;
+            return extrairNumeroCaixa(cx) === parsedIdCaixa;
+        });
+
+        const sessoesIdsPermitidos = caixasSessao.map(s => s.id_caixa);
+
+        // 4. Filtro de Pedidos (Vendas)
         let wherePedidos = {
             id_tenant,
             data_pedido: {
@@ -551,7 +604,7 @@ export const getRelatorioFlashCaixa = async (req, res) => {
         };
 
         if (filtrarCaixa) {
-            wherePedidos.id_caixa_pdv = parsedIdCaixa;
+            wherePedidos.id_caixa_pdv = { in: sessoesIdsPermitidos.length > 0 ? sessoesIdsPermitidos : [-1] };
         }
 
         if (filtrarOperador) {
@@ -578,8 +631,7 @@ export const getRelatorioFlashCaixa = async (req, res) => {
             orderBy: { data_pedido: 'asc' }
         });
 
-        // Filtro de Movimentações (Sangrias e Suprimentos)
-        // Nota: movimentacao_caixa se relaciona com caixa_pdv, onde ficam id_tenant e id_usuario
+        // 5. Filtro de Movimentações (Sangrias e Suprimentos)
         let whereCaixaPdvMov = { id_tenant };
         if (filtrarOperador) {
             whereCaixaPdvMov.id_usuario = parsedIdOperador;
@@ -594,7 +646,7 @@ export const getRelatorioFlashCaixa = async (req, res) => {
         };
 
         if (filtrarCaixa) {
-            whereMov.id_caixa = parsedIdCaixa;
+            whereMov.id_caixa = { in: sessoesIdsPermitidos.length > 0 ? sessoesIdsPermitidos : [-1] };
         }
 
         const movimentacoes = await prisma.movimentacao_caixa.findMany({
@@ -607,23 +659,6 @@ export const getRelatorioFlashCaixa = async (req, res) => {
                 }
             },
             orderBy: { data_hora: 'asc' }
-        });
-
-        // Caixas no período
-        let whereCaixas = { id_tenant };
-        if (filtrarCaixa) {
-            whereCaixas.id_caixa = parsedIdCaixa;
-        }
-        if (filtrarOperador) {
-            whereCaixas.id_usuario = parsedIdOperador;
-        }
-
-        const caixasSessao = await prisma.caixa_pdv.findMany({
-            where: whereCaixas,
-            include: {
-                funcionarios: { select: { id_funcionario: true, nome_completo: true } }
-            },
-            orderBy: { data_abertura: 'desc' }
         });
 
         // Totais e Cálculos
@@ -697,14 +732,6 @@ export const getRelatorioFlashCaixa = async (req, res) => {
             };
         });
 
-        // Lista de Caixas para o Select do filtro
-        const caixasSelect = await prisma.caixa_pdv.findMany({
-            where: { id_tenant },
-            include: { funcionarios: { select: { nome_completo: true } } },
-            orderBy: { data_abertura: 'desc' },
-            take: 40
-        });
-
         // Lista de Operadores para o Select do filtro
         const operadoresSelect = await prisma.funcionarios.findMany({
             where: { id_tenant, ativo: true },
@@ -712,15 +739,26 @@ export const getRelatorioFlashCaixa = async (req, res) => {
             orderBy: { nome_completo: 'asc' }
         });
 
-        // Detalhamento dos Caixas com saldo inicial e movimentações
+        // Detalhamento dos Caixas com saldo inicial, vendas e movimentações
         const detalhamentoCaixas = caixasSessao.map(cx => {
             const vendasDoCaixa = vendas.filter(v => v.id_caixa_pdv === cx.id_caixa);
             const totalVendasCx = vendasDoCaixa.reduce((acc, v) => acc + Number(v.preco_total || 0), 0);
+            const vendasDinheiroCx = vendasDoCaixa
+                .filter(v => String(v.metodo_pagamento).toUpperCase().includes('DINHEIRO'))
+                .reduce((acc, v) => acc + Number(v.preco_total || 0), 0);
             const sangriasCx = movimentacoes.filter(m => m.id_caixa === cx.id_caixa && m.tipo === 'SAIDA').reduce((acc, m) => acc + Number(m.valor || 0), 0);
             const suprimentosCx = movimentacoes.filter(m => m.id_caixa === cx.id_caixa && m.tipo === 'ENTRADA').reduce((acc, m) => acc + Number(m.valor || 0), 0);
             
+            const numCx = extrairNumeroCaixa(cx);
+            const terminal = caixasTerminais.find(t => t.numero_caixa === numCx);
+            const nomeCx = terminal?.nome || `Caixa ${numCx}`;
+
+            const diferenca = cx.saldo_final !== null ? (Number(cx.saldo_final) - Number(cx.saldo_sistema)) : null;
+
             return {
                 id_caixa: cx.id_caixa,
+                numero_caixa: numCx,
+                nome_caixa: nomeCx,
                 operador: cx.funcionarios?.nome_completo || 'N/A',
                 data_abertura: cx.data_abertura,
                 data_fechamento: cx.data_fechamento,
@@ -728,10 +766,13 @@ export const getRelatorioFlashCaixa = async (req, res) => {
                 saldo_inicial: Number(cx.saldo_inicial || 0),
                 total_vendas: totalVendasCx,
                 qtd_vendas: vendasDoCaixa.length,
+                vendas_dinheiro: vendasDinheiroCx,
+                vendas_outros: Math.max(0, totalVendasCx - vendasDinheiroCx),
                 total_suprimentos: suprimentosCx,
                 total_sangrias: sangriasCx,
                 saldo_sistema: Number(cx.saldo_sistema || 0),
-                saldo_final: cx.saldo_final ? Number(cx.saldo_final) : null
+                saldo_final: cx.saldo_final !== null ? Number(cx.saldo_final) : null,
+                diferenca: diferenca
             };
         });
 
@@ -788,11 +829,7 @@ export const getRelatorioFlashCaixa = async (req, res) => {
             caixasSessoes: detalhamentoCaixas,
             vendas: listaVendas,
             opcoes: {
-                caixas: caixasSelect.map(c => ({
-                    id_caixa: c.id_caixa,
-                    id: c.id_caixa,
-                    nome: c.funcionarios?.nome_completo ? `Caixa #${c.id_caixa} - ${c.funcionarios.nome_completo}` : `Caixa #${c.id_caixa}`
-                })),
+                caixas: opcoesCaixas,
                 operadores: operadoresSelect.map(o => ({
                     id_funcionario: o.id_funcionario,
                     id: o.id_funcionario,
@@ -800,10 +837,10 @@ export const getRelatorioFlashCaixa = async (req, res) => {
                 }))
             },
             filtros_disponiveis: {
-                caixas: caixasSelect.map(c => ({
-                    id: c.id_caixa,
-                    id_caixa: c.id_caixa,
-                    label: `Caixa #${c.id_caixa} - ${c.funcionarios?.nome_completo || 'Operador'} (${new Date(c.data_abertura).toLocaleDateString('pt-BR')})`
+                caixas: opcoesCaixas.map(c => ({
+                    id: c.numero_caixa,
+                    id_caixa: c.numero_caixa,
+                    label: c.nome
                 })),
                 operadores: operadoresSelect.map(o => ({
                     id: o.id_funcionario,
@@ -816,5 +853,115 @@ export const getRelatorioFlashCaixa = async (req, res) => {
     } catch (error) {
         console.error("❌ Erro ao gerar Flash de Caixa:", error);
         res.status(500).json({ message: "Erro ao gerar o relatório Flash de Caixa." });
+    }
+};
+
+// 🔍 Endpoint para buscar todos os detalhes de um turno/fechamento específico de caixa
+export const getDetalhesSessaoCaixa = async (req, res) => {
+    try {
+        const id_tenant = Number(req.tenantId);
+        const id_caixa = parseInt(req.params.id_caixa, 10);
+
+        if (isNaN(id_caixa)) {
+            return res.status(400).json({ message: "ID da sessão de caixa inválido." });
+        }
+
+        const caixa = await prisma.caixa_pdv.findFirst({
+            where: { id_caixa, id_tenant },
+            include: {
+                funcionarios: { select: { id_funcionario: true, nome_completo: true, role: true } }
+            }
+        });
+
+        if (!caixa) {
+            return res.status(404).json({ message: "Sessão de caixa não encontrada." });
+        }
+
+        // Vendas ocorridas nesta sessão
+        const vendas = await prisma.pedidos.findMany({
+            where: { id_caixa_pdv: id_caixa, id_tenant, status_pagamento: 'PAGO' },
+            include: {
+                pedido_items: { select: { nome: true, quantidade: true, preco: true } },
+                usuarios: { select: { nome_completo: true } }
+            },
+            orderBy: { data_pedido: 'desc' }
+        });
+
+        // Agrupamento por Forma de Pagamento
+        const formasMap = {};
+        for (const v of vendas) {
+            const m = (v.metodo_pagamento || 'DINHEIRO').toUpperCase();
+            if (!formasMap[m]) formasMap[m] = { metodo: m, total: 0, count: 0 };
+            formasMap[m].total += Number(v.preco_total || 0);
+            formasMap[m].count += 1;
+        }
+
+        // Movimentações ocorridas nesta sessão (Sangrias e Suprimentos)
+        const movimentacoes = await prisma.movimentacao_caixa.findMany({
+            where: { id_caixa },
+            orderBy: { data_hora: 'asc' }
+        });
+
+        let totalSuprimentos = 0;
+        let totalSangrias = 0;
+        for (const m of movimentacoes) {
+            const val = Number(m.valor || 0);
+            if (m.tipo === 'ENTRADA') totalSuprimentos += val;
+            if (m.tipo === 'SAIDA') totalSangrias += val;
+        }
+
+        const totalVendas = vendas.reduce((acc, v) => acc + Number(v.preco_total || 0), 0);
+        const diferenca = caixa.saldo_final !== null ? (Number(caixa.saldo_final) - Number(caixa.saldo_sistema)) : null;
+
+        // Extrai o número do caixa
+        let numCaixa = 1;
+        if (caixa.observacoes) {
+            const match = caixa.observacoes.match(/CAIXA_NUMERO:(\d+)/);
+            if (match) numCaixa = parseInt(match[1], 10);
+        }
+
+        res.json({
+            info: {
+                id_caixa: caixa.id_caixa,
+                numero_caixa: numCaixa,
+                nome_caixa: `Caixa ${numCaixa}`,
+                operador: caixa.funcionarios?.nome_completo || 'Operador',
+                data_abertura: caixa.data_abertura,
+                data_fechamento: caixa.data_fechamento,
+                status: caixa.status,
+                observacoes: caixa.observacoes
+            },
+            financeiro: {
+                saldo_inicial: Number(caixa.saldo_inicial || 0),
+                total_vendas: totalVendas,
+                qtd_vendas: vendas.length,
+                total_suprimentos: totalSuprimentos,
+                total_sangrias: totalSangrias,
+                saldo_sistema: Number(caixa.saldo_sistema || 0),
+                saldo_final: caixa.saldo_final !== null ? Number(caixa.saldo_final) : null,
+                diferenca: diferenca
+            },
+            formasPagamento: Object.values(formasMap),
+            movimentacoes: movimentacoes.map(m => ({
+                id_movimentacao: m.id_movimentacao,
+                tipo: m.tipo,
+                valor: Number(m.valor || 0),
+                motivo: m.motivo || '-',
+                data_hora: m.data_hora
+            })),
+            vendas: vendas.map(v => ({
+                id_pedido: v.id_pedido,
+                data_pedido: v.data_pedido,
+                hora: new Date(v.data_pedido).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
+                cliente: v.usuarios?.nome_completo || 'Consumidor Final',
+                metodo_pagamento: v.metodo_pagamento,
+                valor_total: Number(v.preco_total || 0),
+                itens_resumo: (v.pedido_items || []).map(it => `${Number(it.quantidade)}x ${it.nome}`).join(', ') || 'Venda PDV'
+            }))
+        });
+
+    } catch (error) {
+        console.error("❌ Erro ao buscar detalhes da sessão de caixa:", error);
+        res.status(500).json({ message: "Erro ao buscar detalhes da sessão de caixa." });
     }
 };
