@@ -29,6 +29,7 @@ import {
     atualizarModulosConfigPDV,
     obterModulosConfigCaixaPublico,
     validarEVincularCaixa,
+    limparVinculoCaixaPublico,
     recincronizarHwidCaixa,
     desvincularHwidCaixa,
     obterVersaoPDV,
@@ -69,6 +70,7 @@ router.post('/imprimir/termica/:id', protect, requirePermission('PDV_ACCESS'), i
 // 📦 GESTÃO DE TERMINAIS E CAIXAS DO PDV (COM SÉRIES NFC-E)
 router.get('/versao', obterVersaoPDV);
 router.post('/caixas/validar-vincular', validarEVincularCaixa);
+router.post('/caixas/limpar-vinculo', limparVinculoCaixaPublico);
 router.post('/caixas/recincronizar-hwid', recincronizarHwidCaixa);
 router.post('/caixas/:id/desvincular-hwid', protect, requirePermission('PDV_ACCESS'), desvincularHwidCaixa);
 router.get('/caixas', protect, requirePermission('PDV_ACCESS'), listarCaixasPDV);

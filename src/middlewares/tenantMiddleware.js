@@ -64,17 +64,18 @@ export const tenantResolver = async (req, res, next) => {
         }
 
         // 🔹 PRIORIDADE 5: Busca pelo Token do Caixa PDV / Dispositivo
-        let tokenCaixa = req.query?.token || req.body?.token || req.headers['x-token-caixa'] || req.headers['x-token-dispositivo'];
+        let tokenCaixa = req.body?.codigo || req.body?.token_caixa || req.query?.token || req.body?.token || req.headers['x-token-caixa'] || req.headers['x-token-dispositivo'];
         if (!tokenCaixa && req.headers.authorization && req.headers.authorization.startsWith('Bearer ')) {
             const rawToken = req.headers.authorization.split(' ')[1];
-            if (rawToken && (rawToken.startsWith('CX-') || rawToken.length < 50)) {
+            if (rawToken && (rawToken.toUpperCase().startsWith('CX-') || rawToken.length < 50)) {
                 tokenCaixa = rawToken;
             }
         }
         if (!tenant && tokenCaixa) {
             try {
+                const tokenLimpo = String(tokenCaixa).trim().toUpperCase();
                 const caixaFound = await prisma.pdv_caixas.findFirst({
-                    where: { token_conexao: String(tokenCaixa) }
+                    where: { token_conexao: tokenLimpo }
                 });
                 if (caixaFound && caixaFound.tenant_id) {
                     tenant = await prisma.tenants.findUnique({
@@ -107,16 +108,36 @@ export const tenantResolver = async (req, res, next) => {
             '/whazing-config',    // 🟢 LIBERADO (O JWT FAZ A SEGURANÇA)
             '/integracao',        // 🟢 LIBERADO (O JWT FAZ A SEGURANÇA)
             '/api/pdv/health',
+            '/api/pdv/versao',
+            '/caixas/validar-vincular',
+            '/api/pdv/caixas/validar-vincular',
+            '/caixas/recincronizar-hwid',
+            '/api/pdv/caixas/recincronizar-hwid',
+            '/caixas/limpar-vinculo',
+            '/api/pdv/caixas/limpar-vinculo',
             '/caixas/carga-sync',
             '/api/pdv/caixas/carga-sync',
             '/caixas/vincular',
             '/api/pdv/caixas/vincular',
             '/caixas/mesas',
             '/api/pdv/caixas/mesas',
+            '/caixas/entregas',
+            '/api/pdv/caixas/entregas',
             '/caixas/disparar-carga',
             '/api/pdv/caixas/disparar-carga',
             '/caixas/modulos',
             '/api/pdv/caixas/modulos',
+            '/caixas/status-sessao',
+            '/api/pdv/caixas/status-sessao',
+            '/caixas/iniciar-sessao',
+            '/api/pdv/caixas/iniciar-sessao',
+            '/caixas/assumir',
+            '/api/pdv/caixas/assumir',
+            '/caixas/heartbeat',
+            '/api/pdv/caixas/heartbeat',
+            '/caixas/desconectar',
+            '/api/pdv/caixas/desconectar',
+            '/api/pdv/produtos/',
             '/modulos-config',
             '/api/sync/movimento',
             '/sync/movimento',

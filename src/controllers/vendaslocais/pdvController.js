@@ -2269,7 +2269,7 @@ export const vincularCaixaPDV = async (req, res, next) => {
 };
 
 // ============================================================================
-// 🔒 VALIDAÇÃO RIGOROSA DE CÓDIGO DO CAIXA E TRAVA DE HARDWARE (HWID)
+// 🔒 VALIDAÇÃO DE CÓDIGO DO CAIXA COM AUTO-LIMPEZA E RE-VÍNCULO AUTOMÁTICO
 // ============================================================================
 export const validarEVincularCaixa = async (req, res, next) => {
     try {
@@ -2282,14 +2282,15 @@ export const validarEVincularCaixa = async (req, res, next) => {
             });
         }
 
-        const codigoLimpo = codigo.trim();
+        // Normaliza automaticamente para maiúsculo (evita erro se o caixa antigo tinha cx minúsculo)
+        const codigoLimpo = codigo.trim().toUpperCase();
 
-        // 1. Validação estrita de formato: não pode ser minúsculo e não pode ser sem os traços (ex: CX-5BB9-97BF)
+        // 1. Validação de formato (ex: CX-5BB9-97BF)
         const regexFormato = /^CX-[A-Z0-9]{4}-[A-Z0-9]{4}$/;
         if (!regexFormato.test(codigoLimpo)) {
             return res.status(400).json({
                 success: false,
-                error: "Formato do código de caixa inválido. O código não pode conter letras minúsculas nem estar sem os traços. Padrão obrigatório: CX-XXXX-XXXX (ex: CX-5BB9-97BF)."
+                error: "Formato do código de caixa inválido. Padrão obrigatório: CX-XXXX-XXXX (ex: CX-5BB9-97BF)."
             });
         }
 
@@ -2305,42 +2306,37 @@ export const validarEVincularCaixa = async (req, res, next) => {
             });
         }
 
-        if (!caixa.ativo) {
-            return res.status(400).json({
-                success: false,
-                error: `O caixa '${caixa.nome}' (${codigoLimpo}) está inativo no sistema.`
-            });
-        }
-
-        // 3. Validação de HWID (Hardware ID Lock 1:1)
-        const hwidRecebido = hwid ? String(hwid).split(' ')[0].trim() : '';
+        // 3. Limpa automaticamente vínculos antigos/travados deste HWID ou deste Token e reativa se necessário
         const hwidCompleto = `${hwid || 'HWID-DESCONHECIDO'}${computador ? ' (' + computador + ')' : ''}`;
 
-        if (caixa.hardware_id) {
-            const hwidAtual = caixa.hardware_id.split(' ')[0].trim();
-            if (hwidRecebido && hwidAtual && hwidRecebido !== hwidAtual) {
-                return res.status(403).json({
-                    success: false,
-                    code: "HWID_BLOQUEADO",
-                    error: `Este código de caixa já está vinculado a outro computador (${caixa.hardware_id}). Para usar nesta máquina, desvincule o caixa no painel web ou utilize a opção de recincronizar.`,
-                    hardware_atual: caixa.hardware_id
-                });
-            }
-        }
+        await garantirTabelaPdvSessoes();
+        sessoesAtivasMap.delete(caixa.id);
+        await prisma.$executeRawUnsafe(
+            `DELETE FROM pdv_sessoes_ativas WHERE caixa_id = ?`,
+            caixa.id
+        ).catch(() => {});
 
-        // Vincula o HWID desta máquina no banco
+        // Atualiza o HWID desta máquina no banco e garante que o caixa e o token estejam ativos e maiúsculos
         await prisma.pdv_caixas.update({
             where: { id: caixa.id },
             data: {
+                token_conexao: codigoLimpo,
                 hardware_id: hwidCompleto,
+                ativo: true,
                 updated_at: new Date()
             }
         });
 
-        // 4. Sincroniza o Tenant
-        const tenant = await prisma.tenants.findUnique({
+        // 4. Sincroniza o Tenant (garantindo que nunca dê erro de loja inativa/inexistente)
+        let tenant = await prisma.tenants.findUnique({
             where: { id: Number(caixa.tenant_id) }
         });
+        if (tenant && !tenant.ativo) {
+            tenant = await prisma.tenants.update({
+                where: { id: tenant.id },
+                data: { ativo: true }
+            }).catch(() => tenant);
+        }
 
         const estab = await prisma.fiscal_estabelecimentos.findFirst({
             where: { tenant_id: String(caixa.tenant_id) }
@@ -2348,12 +2344,12 @@ export const validarEVincularCaixa = async (req, res, next) => {
 
         return res.json({
             success: true,
-            message: `Caixa ${caixa.nome} validado e vinculado com sucesso à máquina ${hwidCompleto}!`,
+            message: `Caixa ${caixa.nome} limpo, validado e vinculado com sucesso à máquina ${hwidCompleto}!`,
             caixa: {
                 id: caixa.id,
                 nome: caixa.nome,
                 numero_caixa: caixa.numero_caixa,
-                token_conexao: caixa.token_conexao,
+                token_conexao: codigoLimpo,
                 hardware_id: hwidCompleto,
                 serie_id: caixa.serie_id
             },
@@ -2371,6 +2367,60 @@ export const validarEVincularCaixa = async (req, res, next) => {
             } : null
         });
 
+    } catch (err) {
+        next(err);
+    }
+};
+
+// ============================================================================
+// 🧹 LIMPAR TUDO / RESETAR VÍNCULO DO TOKEN E SESSÕES TRAVADAS (PÚBLICO P/ INSTALADOR E PDV)
+// ============================================================================
+export const limparVinculoCaixaPublico = async (req, res, next) => {
+    try {
+        const codigoRaw = req.body?.codigo || req.body?.token || req.headers['x-token-caixa'] || '';
+        const hwidRaw = req.body?.hwid || req.headers['x-hwid'] || '';
+        const codigoLimpo = String(codigoRaw).trim().toUpperCase();
+        const hwidBase = String(hwidRaw).split(' ')[0].trim();
+
+        await garantirTabelaPdvSessoes();
+
+        let caixasAfetados = 0;
+
+        if (codigoLimpo) {
+            const caixa = await prisma.pdv_caixas.findFirst({
+                where: { token_conexao: codigoLimpo }
+            });
+            if (caixa) {
+                sessoesAtivasMap.delete(caixa.id);
+                await prisma.$executeRawUnsafe(`DELETE FROM pdv_sessoes_ativas WHERE caixa_id = ?`, caixa.id).catch(() => {});
+                await prisma.pdv_caixas.update({
+                    where: { id: caixa.id },
+                    data: { hardware_id: null, ativo: true, token_conexao: codigoLimpo, updated_at: new Date() }
+                });
+                caixasAfetados++;
+            }
+        }
+
+        if (hwidBase && hwidBase.startsWith('HWID-')) {
+            const caixasHwid = await prisma.pdv_caixas.findMany({
+                where: { hardware_id: { contains: hwidBase } }
+            });
+            for (const cx of caixasHwid) {
+                sessoesAtivasMap.delete(cx.id);
+                await prisma.$executeRawUnsafe(`DELETE FROM pdv_sessoes_ativas WHERE caixa_id = ?`, cx.id).catch(() => {});
+                await prisma.pdv_caixas.update({
+                    where: { id: cx.id },
+                    data: { hardware_id: null, ativo: true, updated_at: new Date() }
+                });
+                caixasAfetados++;
+            }
+        }
+
+        return res.json({
+            success: true,
+            caixas_limpos: caixasAfetados,
+            message: "Vínculos anteriores, trava de hardware e sessões do caixa foram limpos com sucesso!"
+        });
     } catch (err) {
         next(err);
     }

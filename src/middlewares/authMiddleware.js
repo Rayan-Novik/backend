@@ -7,17 +7,18 @@ export const protect = async (req, res, next) => {
     let token;
 
     // 0. Autenticação Direta por Token do Caixa PDV Desktop
-    let tokenCaixa = req.headers['x-token-caixa'] || req.headers['x-token-dispositivo'] || req.query.tokenCaixa || (req.query.token && (req.query.token.startsWith('CX-') || req.query.token.length >= 8) ? req.query.token : null);
+    let tokenCaixa = req.headers['x-token-caixa'] || req.headers['x-token-dispositivo'] || req.query.tokenCaixa || (req.query.token && (String(req.query.token).toUpperCase().startsWith('CX-') || req.query.token.length >= 8) ? req.query.token : null);
     if (!tokenCaixa && req.headers.authorization && req.headers.authorization.startsWith('Bearer ')) {
         const rawToken = req.headers.authorization.split(' ')[1];
-        if (rawToken && (rawToken.startsWith('CX-') || rawToken.length < 50)) {
+        if (rawToken && (rawToken.toUpperCase().startsWith('CX-') || rawToken.length < 50)) {
             tokenCaixa = rawToken;
         }
     }
     if (tokenCaixa) {
         try {
+            const tokenCaixaUpper = String(tokenCaixa).trim().toUpperCase();
             const caixaFound = await prisma.pdv_caixas.findFirst({
-                where: { token_conexao: String(tokenCaixa), ativo: true }
+                where: { token_conexao: tokenCaixaUpper, ativo: true }
             });
             if (caixaFound) {
                 req.tenantId = Number(caixaFound.tenant_id);
