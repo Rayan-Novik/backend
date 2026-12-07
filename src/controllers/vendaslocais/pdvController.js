@@ -1848,6 +1848,19 @@ export const dispararCargaCaixasPDV = async (req, res, next) => {
             where: { id: Number(id_tenant) }
         });
 
+        // 4.1 Busca regra padrão de IBS/CBS (Reforma Tributária 2026: IBS 0.1% / CBS 0.9%)
+        let regraIbsCbsPadrao = null;
+        try {
+            regraIbsCbsPadrao = await prisma.fiscal_regras_ibs_cbs.findFirst({
+                where: { tenant_id: tenantStr },
+                orderBy: { created_at: 'desc' }
+            });
+        } catch (_) {}
+        const aliqIbsPadrao = Number(regraIbsCbsPadrao?.aliquota_ibs ?? 0.1);
+        const aliqCbsPadrao = Number(regraIbsCbsPadrao?.aliquota_cbs ?? 0.9);
+        const cstIbsCbsPadrao = regraIbsCbsPadrao?.cst || '000';
+        const cClassTribPadrao = regraIbsCbsPadrao?.cClassTrib || '000001';
+
         // Formatação fiel para o SQLite config.db do caixa offline
         const produtosFormatados = produtosDb.map(p => ({
             id: String(p.id_produto),
@@ -1873,6 +1886,10 @@ export const dispararCargaCaixasPDV = async (req, res, next) => {
             aliquota_pis: Number(p.aliq_pis || 0),
             cst_cofins: p.cst_pis_cofins || '07',
             aliquota_cofins: Number(p.aliq_cofins || 0),
+            aliquota_ibs: Number(p.aliq_ibs || 0) > 0 ? Number(p.aliq_ibs) : aliqIbsPadrao,
+            aliquota_cbs: Number(p.aliq_cbs || 0) > 0 ? Number(p.aliq_cbs) : aliqCbsPadrao,
+            cst_ibs_cbs: cstIbsCbsPadrao,
+            cclass_trib: p.cClassTrib || cClassTribPadrao,
             composicoes: [
                 ...(p.grupos_complemento || []).map(g => ({
                     id_grupo: g.id_grupo,
