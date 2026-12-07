@@ -706,18 +706,33 @@ export const solicitarFechamentoComanda = async (req, res, next) => {
         });
 
         // 🟢 PREPARA O PACOTE DE IMPRESSÃO (Envia a conta inteira para a Impressora Padrão)
-        const impPadrao = await prisma.impressoras.findFirst({
-            where: { id_tenant, is_padrao: true, ativo: true }
+        const impressorasAtivas = await prisma.impressoras.findMany({
+            where: { id_tenant, ativo: true },
+            orderBy: { id_impressora: 'asc' }
         });
+        const impPadrao = impressorasAtivas.find(i => i.is_padrao) || impressorasAtivas[0];
 
+        const jobId = `conta-${comanda.id_pedido}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
         let printJobs = [];
         if (impPadrao && comanda.pedido_items.length > 0) {
             printJobs.push({
+                jobId,
                 tipo: 'CONTA',
                 mesa: comanda.codigo_comanda,
+                id_pedido: comanda.id_pedido,
                 impressora: impPadrao,
                 total: comanda.preco_total,
-                itens: comanda.pedido_items.map(i => ({ nome: i.nome, quantidade: i.quantidade, preco: i.preco }))
+                itens: comanda.pedido_items.map(i => {
+                    let comps = [];
+                    try { comps = typeof i.complementos === 'string' ? JSON.parse(i.complementos) : (i.complementos || []); } catch (e) {}
+                    return {
+                        nome: i.nome,
+                        quantidade: i.quantidade,
+                        preco: i.preco,
+                        observacao: i.observacao || '',
+                        complementos: comps
+                    };
+                })
             });
         }
 
@@ -725,11 +740,16 @@ export const solicitarFechamentoComanda = async (req, res, next) => {
         if (req.app.get('io') && printJobs.length > 0) {
             req.app.get('io').emit('NOVA_IMPRESSAO', {
                 id_tenant: id_tenant,
+                jobId,
                 jobs: printJobs
             });
         }
 
-        res.status(200).json({ message: "Conta solicitada! O caixa foi notificado e a impressão iniciada." });
+        res.status(200).json({
+            message: "Conta solicitada! O caixa foi notificado e a impressão iniciada.",
+            jobId,
+            jobs: printJobs
+        });
     } catch (error) {
         next(error);
     }
@@ -740,55 +760,90 @@ export const imprimirCozinha = async (req, res, next) => {
     try {
         const { id_pedido } = req.params;
         const id_tenant = req.tenantId;
+        const reimpressao = Boolean(req.body?.reimpressao);
 
-        // 1. Busca a comanda apenas com os itens (Sem tentar o include do produto)
+        // 1. Busca a comanda apenas com os itens
         const comanda = await prisma.pedidos.findFirst({
             where: { id_pedido: Number(id_pedido), id_tenant, status_comanda: { in: ['ABERTA', 'FECHANDO'] } },
-            include: { pedido_items: true } 
+            include: { pedido_items: true }
         });
 
         if (!comanda) return res.status(404).json({ message: "Comanda não encontrada." });
         if (comanda.pedido_items.length === 0) return res.status(400).json({ message: "A comanda está vazia." });
 
         // 2. Extrai os IDs dos produtos e busca eles separadamente junto com as categorias
-        const idsProdutos = comanda.pedido_items.map(i => i.id_produto).filter(id => id !== null);
-        const produtosDb = await prisma.produtos.findMany({
-            where: { id_produto: { in: idsProdutos }, id_tenant },
-            include: { categorias: true }
-        });
+        const idsProdutos = comanda.pedido_items.map(i => i.id_produto).filter(id => id !== null && id !== undefined);
+        const produtosDb = idsProdutos.length > 0
+            ? await prisma.produtos.findMany({
+                where: { id_produto: { in: idsProdutos }, id_tenant },
+                include: { categorias: true }
+            })
+            : [];
 
-        // 3. Busca todas as impressoras
-        const impressoras = await prisma.impressoras.findMany({ where: { id_tenant, ativo: true } });
+        // 3. Busca todas as impressoras ativas da loja
+        const impressoras = await prisma.impressoras.findMany({
+            where: { id_tenant, ativo: true },
+            orderBy: { id_impressora: 'asc' }
+        });
+        if (impressoras.length === 0) {
+            return res.status(400).json({ message: "Nenhuma impressora cadastrada/ativa na loja. Cadastre em /admin/impressoras." });
+        }
+
         const impPadrao = impressoras.find(i => i.is_padrao) || impressoras[0];
 
-        // 4. Agrupa os itens por impressora
+        // Verifica se a loja já vinculou alguma categoria a uma impressora específica.
+        // Caso nenhuma categoria esteja vinculada ainda, usa uma impressora cujo nome indique cozinha como fallback inteligente!
+        const categoriasVinculadasCount = await prisma.categorias.count({
+            where: { id_tenant, id_impressora: { not: null } }
+        });
+        const impCozinhaFallback = categoriasVinculadasCount === 0
+            ? impressoras.find(i => /cozinha|produc|kitchen|churras|forno|bar/i.test(String(i.nome || '')))
+            : null;
+
+        // 4. Agrupa os itens por impressora (respeitando o vínculo Categoria -> Impressora)
+        const jobId = `coz-${comanda.id_pedido}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
         const jobs = {};
 
         comanda.pedido_items.forEach(item => {
-            // Acha os dados do produto correspondente
-            const produtoReal = produtosDb.find(p => p.id_produto === item.id_produto);
-            
+            const produtoReal = produtosDb.find(p => Number(p.id_produto) === Number(item.id_produto));
+
             // Descobre o ID da impressora amarrada na categoria do produto
             const idImp = produtoReal?.categorias?.id_impressora;
-            const printer = impressoras.find(i => i.id_impressora === idImp) || impPadrao;
+            const printer =
+                (idImp ? impressoras.find(i => Number(i.id_impressora) === Number(idImp)) : null) ||
+                impCozinhaFallback ||
+                impPadrao;
 
-            if (!printer) return; // Se não tiver impressora cadastrada, ignora
+            if (!printer) return;
 
             if (!jobs[printer.id_impressora]) {
                 jobs[printer.id_impressora] = {
+                    jobId,
                     tipo: 'COZINHA',
+                    reimpressao,
+                    id_pedido: comanda.id_pedido,
                     mesa: comanda.codigo_comanda,
+                    nome_cliente: comanda.nome_cliente || '',
                     impressora: printer,
                     itens: []
                 };
             }
-            
+
+            let comps = [];
+            try {
+                comps = typeof item.complementos === 'string'
+                    ? JSON.parse(item.complementos)
+                    : (Array.isArray(item.complementos) ? item.complementos : []);
+            } catch (e) {
+                comps = [];
+            }
+
             jobs[printer.id_impressora].itens.push({
                 nome: item.nome,
                 quantidade: item.quantidade,
-                observacao: item.observacao,
-                // 🟢 Agora a impressora também recebe os complementos (JSON) para a via da cozinha!
-                complementos: item.complementos || [] 
+                observacao: item.observacao || '',
+                nome_atendente: item.nome_atendente || '',
+                complementos: comps
             });
         });
 
@@ -798,11 +853,18 @@ export const imprimirCozinha = async (req, res, next) => {
         if (req.app.get('io') && pacotesDeImpressao.length > 0) {
             req.app.get('io').emit('NOVA_IMPRESSAO', {
                 id_tenant: id_tenant,
+                jobId,
                 jobs: pacotesDeImpressao
             });
         }
 
-        res.status(200).json({ message: "Pedido enviado para a produção! A central de impressão foi notificada." });
+        res.status(200).json({
+            message: reimpressao
+                ? "Reimpressão enviada para a cozinha!"
+                : "Pedido enviado para a produção! A central de impressão foi notificada.",
+            jobId,
+            jobs: pacotesDeImpressao
+        });
     } catch (error) {
         next(error);
     }

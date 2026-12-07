@@ -679,10 +679,13 @@ export const criarPedido = async (req, res, next) => {
                 });
 
                 if (autoPrintTermica === 'true') {
-                    const impPadrao = await prisma.impressoras.findFirst({ where: { id_tenant, is_padrao: true, ativo: true } });
+                    const impPadrao = await prisma.impressoras.findFirst({ where: { id_tenant, is_padrao: true, ativo: true } })
+                        || await prisma.impressoras.findFirst({ where: { id_tenant, ativo: true }, orderBy: { id_impressora: 'asc' } });
                     if (impPadrao) {
+                        const jobId = `del-${idReal}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
                         const printJob = {
-                            tipo: 'CONTA', mesa: `Delivery #${idReal}`, impressora: impPadrao, total: preco_total_final,
+                            jobId,
+                            tipo: 'CONTA', mesa: `Delivery #${idReal}`, id_pedido: idReal, impressora: impPadrao, total: preco_total_final,
                             itens: carrinhoItens.map(i => {
                                 let comps = [];
                                 try { comps = typeof i.complementos === 'string' ? JSON.parse(i.complementos) : (i.complementos || []) } catch (e) { }
@@ -697,7 +700,7 @@ export const criarPedido = async (req, res, next) => {
                                 };
                             })
                         };
-                        io.emit('NOVA_IMPRESSAO', { id_tenant: id_tenant, jobs: [printJob] });
+                        io.emit('NOVA_IMPRESSAO', { id_tenant: id_tenant, jobId, jobs: [printJob] });
                     }
                 }
             }
@@ -1679,11 +1682,14 @@ export const imprimirTermicaCaixa = async (req, res, next) => {
         const pedido = await PedidoModel.findById(id_pedido, undefined, id_tenant);
         if (!pedido) return res.status(404).json({ message: "Pedido não encontrado." });
 
-        const impPadrao = await prisma.impressoras.findFirst({ where: { id_tenant, is_padrao: true, ativo: true } });
-        if (!impPadrao) return res.status(400).json({ message: "Nenhuma impressora padrão configurada na loja." });
+        const impPadrao = await prisma.impressoras.findFirst({ where: { id_tenant, is_padrao: true, ativo: true } })
+            || await prisma.impressoras.findFirst({ where: { id_tenant, ativo: true }, orderBy: { id_impressora: 'asc' } });
+        if (!impPadrao) return res.status(400).json({ message: "Nenhuma impressora cadastrada/ativa na loja." });
 
+        const jobId = `ped-${id_pedido}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
         const printJob = {
-            tipo: 'CONTA', mesa: `E-commerce / Delivery`, impressora: impPadrao, total: pedido.preco_total,
+            jobId,
+            tipo: 'CONTA', mesa: `Pedido #${id_pedido}`, id_pedido, impressora: impPadrao, total: pedido.preco_total,
             itens: pedido.pedido_items.map(i => {
                 let comps = [];
                 try { comps = typeof i.complementos === 'string' ? JSON.parse(i.complementos) : (i.complementos || []) } catch (e) { }
@@ -1700,10 +1706,10 @@ export const imprimirTermicaCaixa = async (req, res, next) => {
         };
 
         if (req.app.get('io')) {
-            req.app.get('io').emit('NOVA_IMPRESSAO', { id_tenant: id_tenant, jobs: [printJob] });
+            req.app.get('io').emit('NOVA_IMPRESSAO', { id_tenant: id_tenant, jobId, jobs: [printJob] });
         }
 
-        res.status(200).json({ message: "Comando de impressão enviado para a máquina do caixa!" });
+        res.status(200).json({ message: "Comando de impressão enviado para a máquina do caixa!", jobId, jobs: [printJob] });
 
     } catch (error) { next(error); }
 };
