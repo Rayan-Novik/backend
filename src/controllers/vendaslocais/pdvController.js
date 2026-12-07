@@ -1924,12 +1924,24 @@ export const dispararCargaCaixasPDV = async (req, res, next) => {
         }));
 
         const empresaFormatada = {
-            razao_social: estabDb?.empresa?.razao_social || tenantDb?.nome_fantasia || 'Empresa',
-            nome_fantasia: estabDb?.empresa?.nome_fantasia || tenantDb?.nome_fantasia || 'Empresa',
-            cnpj: estabDb?.empresa?.cnpj || estabDb?.cnpj || '',
-            ie: estabDb?.empresa?.ie || estabDb?.ie || '',
+            razao_social: estabDb?.empresa?.razao_social || tenantDb?.razao_social || tenantDb?.nome_fantasia || 'Empresa',
+            nome_fantasia: estabDb?.empresa?.nome_fantasia || estabDb?.nome || tenantDb?.nome_fantasia || 'Empresa',
+            cnpj: estabDb?.cnpj || estabDb?.empresa?.cnpj || tenantDb?.documento || '',
+            ie: estabDb?.ie || estabDb?.empresa?.ie || '',
+            im: estabDb?.empresa?.im || '',
             crt: estabDb?.empresa?.crt || 'SIMPLES_NACIONAL',
-            logo_url: tenantDb?.logo_url || ''
+            logradouro: estabDb?.logradouro || estabDb?.empresa?.logradouro || '',
+            numero: estabDb?.numero || estabDb?.empresa?.numero || '',
+            bairro: estabDb?.bairro || estabDb?.empresa?.bairro || '',
+            municipio: estabDb?.municipio || estabDb?.empresa?.municipio || '',
+            cod_municipio_ibge: estabDb?.codigo_municipio_ibge || estabDb?.empresa?.codigo_municipio_ibge || '',
+            uf: estabDb?.uf || estabDb?.empresa?.uf || '',
+            cep: estabDb?.cep || estabDb?.empresa?.cep || '',
+            telefone: estabDb?.empresa?.telefone || tenantDb?.telefone_contato || '',
+            email: estabDb?.empresa?.email || tenantDb?.email_contato || '',
+            csc: estabDb?.csc || '',
+            id_token_csc: estabDb?.id_token_csc || '',
+            logo_url: tenantDb?.imagem || tenantDb?.logo_url || ''
         };
 
         // 5. Busca funcionários do tenant
