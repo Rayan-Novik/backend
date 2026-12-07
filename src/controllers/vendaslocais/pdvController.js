@@ -4,6 +4,7 @@ import { PrismaClient } from '@prisma/client';
 import { decrypt, encrypt } from '../../services/cryptoService.js';
 import { registrarEntradaFinanceira, gerarRecebivelDePedido } from '../../services/financialService.js';
 import { NFeService } from '../../modules/fiscal/services/NFeService.js';
+import { enqueuePrintJobs, isPrintAgentOnline } from '../../services/printQueueService.js';
 
 const prisma = new PrismaClient();
 
@@ -1159,15 +1160,19 @@ export const imprimirTermicaCaixa = async (req, res, next) => {
             pagamentos: historicoPagto 
         };
 
+        const cloudAgentOnline = isPrintAgentOnline(id_tenant);
+        enqueuePrintJobs(id_tenant, jobId, [printJob]);
+
         if (req.app.get('io')) {
             req.app.get('io').emit('NOVA_IMPRESSAO', {
                 id_tenant: id_tenant,
                 jobId,
+                cloudAgentOnline,
                 jobs: [printJob]
             });
         }
 
-        res.status(200).json({ message: "Comando de impressão enviado para a máquina do caixa!", jobId, jobs: [printJob] });
+        res.status(200).json({ message: "Comando de impressão enviado para a máquina do caixa!", jobId, cloudAgentOnline, jobs: [printJob] });
 
     } catch (error) {
         next(error);

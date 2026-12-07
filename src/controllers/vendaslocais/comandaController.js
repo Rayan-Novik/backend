@@ -1,6 +1,7 @@
 import { PrismaClient } from '@prisma/client';
 import { registrarEntradaFinanceira, gerarRecebivelDePedido } from '../../services/financialService.js';
 import { obterIdUsuarioReal } from './pdvController.js'; 
+import { enqueuePrintJobs, isPrintAgentOnline } from '../../services/printQueueService.js';
 
 const prisma = new PrismaClient();
 
@@ -736,11 +737,17 @@ export const solicitarFechamentoComanda = async (req, res, next) => {
             });
         }
 
+        const cloudAgentOnline = isPrintAgentOnline(id_tenant);
+        if (printJobs.length > 0) {
+            enqueuePrintJobs(id_tenant, jobId, printJobs);
+        }
+
         // 📣 AVISA O COMPUTADOR PRINCIPAL VIA SOCKET.IO PARA IMPRIMIR
         if (req.app.get('io') && printJobs.length > 0) {
             req.app.get('io').emit('NOVA_IMPRESSAO', {
                 id_tenant: id_tenant,
                 jobId,
+                cloudAgentOnline,
                 jobs: printJobs
             });
         }
@@ -748,6 +755,7 @@ export const solicitarFechamentoComanda = async (req, res, next) => {
         res.status(200).json({
             message: "Conta solicitada! O caixa foi notificado e a impressão iniciada.",
             jobId,
+            cloudAgentOnline,
             jobs: printJobs
         });
     } catch (error) {
@@ -848,12 +856,19 @@ export const imprimirCozinha = async (req, res, next) => {
         });
 
         const pacotesDeImpressao = Object.values(jobs);
+        const cloudAgentOnline = isPrintAgentOnline(id_tenant);
+
+        // 🖨️ ENFILEIRA NA NUVEM PARA O SERVIÇO WINDOWS AzunImpressora (funciona com site fechado!)
+        if (pacotesDeImpressao.length > 0) {
+            enqueuePrintJobs(id_tenant, jobId, pacotesDeImpressao);
+        }
 
         // 📣 AVISA O COMPUTADOR PRINCIPAL VIA SOCKET.IO PARA IMPRIMIR
         if (req.app.get('io') && pacotesDeImpressao.length > 0) {
             req.app.get('io').emit('NOVA_IMPRESSAO', {
                 id_tenant: id_tenant,
                 jobId,
+                cloudAgentOnline,
                 jobs: pacotesDeImpressao
             });
         }
@@ -863,6 +878,7 @@ export const imprimirCozinha = async (req, res, next) => {
                 ? "Reimpressão enviada para a cozinha!"
                 : "Pedido enviado para a produção! A central de impressão foi notificada.",
             jobId,
+            cloudAgentOnline,
             jobs: pacotesDeImpressao
         });
     } catch (error) {

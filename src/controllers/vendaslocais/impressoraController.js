@@ -1,6 +1,36 @@
 import { PrismaClient } from '@prisma/client';
+import { generatePrintAgentToken, getPrintAgentStatus } from '../../services/printQueueService.js';
 
 const prisma = new PrismaClient();
+
+// 🟢 0. CREDENCIAIS E STATUS DO SERVIÇO WINDOWS AzunImpressora (Pareamento automático 1-clique)
+export const obterCredenciaisAgente = async (req, res, next) => {
+    try {
+        const id_tenant = req.tenantId;
+        const token = generatePrintAgentToken(id_tenant);
+        const status = getPrintAgentStatus(id_tenant);
+
+        const tenant = await prisma.tenants.findUnique({
+            where: { id_tenant: Number(id_tenant) },
+            select: { nome_fantasia: true, razao_social: true, slug: true }
+        }).catch(() => null);
+
+        const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
+        const host = req.headers['x-forwarded-host'] || req.get('host');
+        const apiUrl = host ? `${proto}://${host}/api` : 'https://backcore.azun.com.br/api';
+
+        res.status(200).json({
+            ok: true,
+            id_tenant: Number(id_tenant),
+            store_name: tenant?.nome_fantasia || tenant?.razao_social || tenant?.slug || `Loja #${id_tenant}`,
+            api_url: apiUrl,
+            token,
+            ...status
+        });
+    } catch (error) {
+        next(error);
+    }
+};
 
 // 🟢 1. LISTAR TODAS AS IMPRESSORAS
 export const listarImpressoras = async (req, res, next) => {

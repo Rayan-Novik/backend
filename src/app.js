@@ -28,6 +28,7 @@ import { initMPRefreshCron, initIfoodPollingCron } from './services/cronManager.
 
 import { PrismaClient } from '@prisma/client';
 import { obterCargaSyncCaixa, processarEmissaoFiscalVendaPDV } from './controllers/vendaslocais/pdvController.js';
+import { verifyPrintAgentToken, pollPendingPrintJobs, ackPrintJob } from './services/printQueueService.js';
 const prisma = new PrismaClient();
 
 dotenv.config();
@@ -120,7 +121,8 @@ const shouldSkipLimit = (req) => {
     // (Antes, QUALQUER header "Authorization: Bearer" — mesmo inválido — ou a
     // string "/webhooks" na URL pulava o limite, abrindo força bruta de login.)
     if (req.path.startsWith('/api/sync') || req.path.startsWith('/sync') ||
-        req.path.startsWith('/api/pdv') || req.path.startsWith('/pdv')) return true;
+        req.path.startsWith('/api/pdv') || req.path.startsWith('/pdv') ||
+        req.path.startsWith('/api/impressoras/fila') || req.path.startsWith('/impressoras/fila')) return true;
 
     return false;
 };
@@ -754,6 +756,34 @@ app.post(['/api/sync/movimento', '/sync/movimento'], async (req, res) => {
 
 // 📦 Carga de Catálogo para o PDV Desktop
 app.all(['/api/sync/catalogo', '/sync/catalogo'], obterCargaSyncCaixa);
+
+// 🖨️ FILA EM NUVEM DO SERVIÇO WINDOWS AzunImpressora (funciona com o navegador FECHADO!)
+app.get(['/api/impressoras/fila/pendentes', '/impressoras/fila/pendentes'], (req, res) => {
+    const token = req.headers['x-azun-print-token'] || req.query.token;
+    const tenantId = verifyPrintAgentToken(token);
+    if (!tenantId) {
+        return res.status(401).json({ ok: false, error: 'Token AzunImpressora inválido ou ausente.' });
+    }
+    const items = pollPendingPrintJobs(tenantId, {
+        host: req.headers['x-azun-host'] || '',
+        version: req.headers['x-azun-version'] || '',
+        printersCount: req.headers['x-azun-printers']
+    });
+    return res.status(200).json({ ok: true, id_tenant: tenantId, items });
+});
+
+app.post(['/api/impressoras/fila/:jobId/ack', '/impressoras/fila/:jobId/ack'], (req, res) => {
+    const token = req.headers['x-azun-print-token'] || req.query.token;
+    const tenantId = verifyPrintAgentToken(token);
+    if (!tenantId) {
+        return res.status(401).json({ ok: false, error: 'Token AzunImpressora inválido ou ausente.' });
+    }
+    ackPrintJob(tenantId, req.params.jobId, {
+        ok: Boolean(req.body?.ok),
+        error: req.body?.error || null
+    });
+    return res.status(200).json({ ok: true });
+});
 
 // =========================================================
 // ✅ ROTAS PRINCIPAIS SAAS (Painel e Loja Virtual)

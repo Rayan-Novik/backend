@@ -13,6 +13,7 @@ import WhazingDbService from '../services/whatsapp/Whazing/whazingDbService.js';
 import kanbanService from '../services/whatsapp/Whazing/kanbanService.js';
 import UsuarioModel from '../models/usuarioModel.js';
 import Produto from '../models/produtoModel.js';
+import { enqueuePrintJobs, isPrintAgentOnline } from '../services/printQueueService.js';
 import { decrypt } from '../services/cryptoService.js';
 import { calcularDesconto } from '../services/discountService.js';
 import { processarPagamento } from '../services/paymentFactory.js';
@@ -700,7 +701,9 @@ export const criarPedido = async (req, res, next) => {
                                 };
                             })
                         };
-                        io.emit('NOVA_IMPRESSAO', { id_tenant: id_tenant, jobId, jobs: [printJob] });
+                        const cloudAgentOnline = isPrintAgentOnline(id_tenant);
+                        enqueuePrintJobs(id_tenant, jobId, [printJob]);
+                        io.emit('NOVA_IMPRESSAO', { id_tenant: id_tenant, jobId, cloudAgentOnline, jobs: [printJob] });
                     }
                 }
             }
@@ -1705,11 +1708,14 @@ export const imprimirTermicaCaixa = async (req, res, next) => {
             })
         };
 
+        const cloudAgentOnline = isPrintAgentOnline(id_tenant);
+        enqueuePrintJobs(id_tenant, jobId, [printJob]);
+
         if (req.app.get('io')) {
-            req.app.get('io').emit('NOVA_IMPRESSAO', { id_tenant: id_tenant, jobId, jobs: [printJob] });
+            req.app.get('io').emit('NOVA_IMPRESSAO', { id_tenant: id_tenant, jobId, cloudAgentOnline, jobs: [printJob] });
         }
 
-        res.status(200).json({ message: "Comando de impressão enviado para a máquina do caixa!", jobId, jobs: [printJob] });
+        res.status(200).json({ message: "Comando de impressão enviado para a máquina do caixa!", jobId, cloudAgentOnline, jobs: [printJob] });
 
     } catch (error) { next(error); }
 };
