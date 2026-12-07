@@ -5,14 +5,28 @@ import UsuarioModel from '../../models/usuarioModel.js';
 import ConfiguracaoModel from '../../models/configuracaoModel.js';
 import { registrarEntradaFinanceira } from '../../services/financialService.js';
 import { notificarPagamentoAprovado } from './webhookHelper.js';
+import { processarWebhookSmartPos } from '../../services/gateways/mercadoPagoPointService.js';
 
 const prisma = new PrismaClient();
 
 export const processarMercadoPago = async (req, res) => {
-    const paymentId = req.query['data.id'] || req.query.id;
-    const type = req.query.type || req.query.topic;
+    const paymentId = req.query['data.id'] || req.query.id || req.body?.data?.id || req.body?.id;
+    const type = req.query.type || req.query.topic || req.body?.type || req.body?.action;
+    const io = req.app?.get('io') || global.io;
 
-    if (type === 'payment' && paymentId) {
+    if (paymentId) {
+        // 1. Verifica primeiro se o pagamento pertence a uma transação Smart POS / PDV (PIX ou Point)
+        try {
+            const posTx = await processarWebhookSmartPos(paymentId, io);
+            if (posTx) {
+                console.log(`📡 [WEBHOOK MP -> SMART POS] Evento emitido via Socket.IO para AzunService/WebPDV (${posTx.id} -> ${posTx.status})`);
+            }
+        } catch (posErr) {
+            console.warn('⚠️ [WEBHOOK MP -> SMART POS] Aviso:', posErr.message);
+        }
+    }
+
+    if ((type === 'payment' || String(type || '').startsWith('payment')) && paymentId) {
         try {
             console.log(`--- WEBHOOK MP: Processando Pagamento ${paymentId} ---`);
             await new Promise(resolve => setTimeout(resolve, 3000));

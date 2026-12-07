@@ -138,6 +138,8 @@ export const tenantResolver = async (req, res, next) => {
             '/caixas/desconectar',
             '/api/pdv/caixas/desconectar',
             '/api/pdv/produtos/',
+            '/api/pdv/pos/',
+            '/pdv/pos/',
             '/modulos-config',
             '/api/sync/movimento',
             '/sync/movimento',

@@ -41,6 +41,18 @@ import {
     obterComposicoesProdutoPDV
 } from '../controllers/vendaslocais/pdvController.js';
 
+import {
+    getSmartPosStatus,
+    getSmartPosDevices,
+    setSmartPosDeviceMode,
+    bindSmartPosDeviceToCaixa,
+    createSmartPosCharge,
+    listSmartPosTransactions,
+    getSmartPosTransactionStatus,
+    cancelSmartPosCharge,
+    simulateSmartPosDecision
+} from '../controllers/vendaslocais/posController.js';
+
 import { protect } from '../middlewares/authMiddleware.js';
 // 🟢 Importando a nossa catraca inteligente
 import { requirePermission } from '../middlewares/permissionMiddleware.js';
@@ -97,6 +109,17 @@ router.post('/caixas/assumir', assumirSessaoCaixa);
 router.post('/caixas/heartbeat', heartbeatSessaoCaixa);
 router.post('/caixas/desconectar', encerrarSessaoCaixa);
 
+
+// 💳 SMART POS / MAQUININHAS MERCADO PAGO POINT & PIX GATEWAY (Via AzunService / WebPDV)
+router.get('/pos/status', protect, getSmartPosStatus);
+router.get('/pos/devices', protect, getSmartPosDevices);
+router.post('/pos/devices/:deviceId/mode', protect, setSmartPosDeviceMode);
+router.post('/pos/caixas/vincular-device', protect, bindSmartPosDeviceToCaixa);
+router.post('/pos/cobrar', protect, createSmartPosCharge);
+router.get('/pos/transacoes', protect, listSmartPosTransactions);
+router.get('/pos/transacoes/:id', protect, getSmartPosTransactionStatus);
+router.post('/pos/transacoes/:id/cancelar', protect, cancelSmartPosCharge);
+router.post('/pos/transacoes/:id/simular', protect, simulateSmartPosDecision);
 
 // --- ACESSOS FINANCEIROS (Ações sensíveis no caixa) ---
 
