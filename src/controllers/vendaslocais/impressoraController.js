@@ -46,13 +46,57 @@ export const criarImpressora = async (req, res, next) => {
     }
 };
 
+// 🟢 2.5. ATUALIZAR IMPRESSORA EXISTENTE (EDITAR NOME, IP, USB, LARGURA, PADRÃO)
+export const atualizarImpressora = async (req, res, next) => {
+    try {
+        const { id } = req.params;
+        const { nome, tipo_conexao, endereco_ip, largura_papel, is_padrao } = req.body;
+        const id_tenant = req.tenantId;
+
+        const existente = await prisma.impressoras.findFirst({
+            where: { id_impressora: Number(id), id_tenant }
+        });
+        if (!existente) {
+            return res.status(404).json({ message: 'Impressora não encontrada.' });
+        }
+
+        if (is_padrao === true) {
+            await prisma.impressoras.updateMany({
+                where: { id_tenant, is_padrao: true },
+                data: { is_padrao: false }
+            });
+        }
+
+        const atualizada = await prisma.impressoras.update({
+            where: { id_impressora: Number(id) },
+            data: {
+                ...(nome !== undefined && { nome: String(nome).trim() }),
+                ...(tipo_conexao !== undefined && { tipo_conexao: String(tipo_conexao).toUpperCase() }),
+                ...(endereco_ip !== undefined && { endereco_ip: endereco_ip ? String(endereco_ip).trim() : null }),
+                ...(largura_papel !== undefined && { largura_papel: Number(largura_papel) || 80 }),
+                ...(is_padrao !== undefined && { is_padrao: Boolean(is_padrao) })
+            }
+        });
+
+        res.status(200).json({ message: "Impressora atualizada!", impressora: atualizada });
+    } catch (error) {
+        next(error);
+    }
+};
+
 // 🟢 3. REMOVER IMPRESSORA
 export const removerImpressora = async (req, res, next) => {
     try {
         const { id } = req.params;
-        
-        await prisma.impressoras.delete({
-            where: { id_impressora: Number(id) }
+        const id_tenant = req.tenantId;
+
+        await prisma.categorias.updateMany({
+            where: { id_tenant, id_impressora: Number(id) },
+            data: { id_impressora: null }
+        });
+
+        await prisma.impressoras.deleteMany({
+            where: { id_impressora: Number(id), id_tenant }
         });
 
         res.status(200).json({ message: "Impressora removida com sucesso!" });

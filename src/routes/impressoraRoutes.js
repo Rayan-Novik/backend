@@ -4,6 +4,7 @@ import { requirePermission } from '../middlewares/permissionMiddleware.js';
 import { 
     listarImpressoras, 
     criarImpressora, 
+    atualizarImpressora,
     removerImpressora, 
     vincularCategoriaImpressora 
 } from '../controllers/vendaslocais/impressoraController.js';
@@ -16,6 +17,7 @@ router.use(requirePermission('CONFIG_UNIDADES'));
 
 router.get('/', listarImpressoras);
 router.post('/', criarImpressora);
+router.put('/:id', atualizarImpressora);
 router.delete('/:id', removerImpressora);
 
 // Rota híbrida para gerenciar a regra na tabela de categorias
