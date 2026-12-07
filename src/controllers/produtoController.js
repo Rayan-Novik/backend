@@ -277,7 +277,7 @@ export const createProduto = async (req, res, next) => {
             grupos_complemento = [], 
             
             // 🟢 INTERCEPTANDO OS CAMPOS NOVOS PARA NÃO QUEBRAR O PRISMA
-            cst_csosn_padrao, aliquota_icms, aliquota_pis, aliquota_cofins, aliquota_ipi, cClassTrib, aliquota_ibs, aliquota_cbs,
+            cst_csosn_padrao, aliquota_icms, aliquota_pis, aliquota_cofins, aliquota_ipi, cClassTrib, aliquota_ibs, aliquota_cbs, cst_ibs_cbs, nbs,
             
             ...productData
         } = req.body;
@@ -496,7 +496,7 @@ export const updateProduto = async (req, res, next) => {
             grupos_complemento, 
             
             // 🟢 INTERCEPTANDO NOVAMENTE AQUI
-            cst_csosn_padrao, aliquota_icms, aliquota_pis, aliquota_cofins, aliquota_ipi, cClassTrib, aliquota_ibs, aliquota_cbs,
+            cst_csosn_padrao, aliquota_icms, aliquota_pis, aliquota_cofins, aliquota_ipi, cClassTrib, aliquota_ibs, aliquota_cbs, cst_ibs_cbs, nbs,
             
             ...productData
         } = req.body;
@@ -524,7 +524,7 @@ export const updateProduto = async (req, res, next) => {
             'data_criacao', 'data_atualizacao', 'ml_status', 'mercado_livre_id', 'id_externo', 'id_fiscal',
             'tiktok_product_id', 'tiktok_video_url', 'url_shopee_original', 'custo',
             'composicao_pai', 'composicao_filho', 'ordens_producao', 'variacoes', 'grupos_complemento',
-            'cst_csosn_padrao', 'aliquota_icms', 'aliquota_pis', 'aliquota_cofins', 'aliquota_ipi', 'cClassTrib', 'aliquota_ibs', 'aliquota_cbs'
+            'cst_csosn_padrao', 'aliquota_icms', 'aliquota_pis', 'aliquota_cofins', 'aliquota_ipi', 'cClassTrib', 'aliquota_ibs', 'aliquota_cbs', 'cst_ibs_cbs', 'nbs'
         ];
 
         Object.keys(req.body).forEach(campo => {
