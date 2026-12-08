@@ -1,6 +1,6 @@
 import { PrismaClient } from '@prisma/client';
 import { registrarEntradaFinanceira, gerarRecebivelDePedido } from '../../services/financialService.js';
-import { obterIdUsuarioReal } from './pdvController.js'; 
+import { obterIdUsuarioReal, processarEmissaoFiscalVendaPDV } from './pdvController.js'; 
 import { enqueuePrintJobs, isPrintAgentOnline } from '../../services/printQueueService.js';
 
 const prisma = new PrismaClient();
@@ -341,55 +341,94 @@ export const removerItem = async (req, res, next) => {
 export const fecharPagamentoComanda = async (req, res, next) => {
     try {
         const { id_pedido } = req.params;
-        const { metodo_pagamento } = req.body;
+        const {
+            metodo_pagamento,
+            pagamentos_multiplos = null,
+            desconto = 0,
+            taxa_servico = 0,
+            valor_recebido = null,
+            cpf_cnpj_nota = null,
+            nome_nota = null,
+            emitir_fiscal = false,
+            imprimir_cupom = false
+        } = req.body || {};
         const id_tenant = req.tenantId;
 
         const comanda = await prisma.pedidos.findFirst({
-            where: { id_pedido: Number(id_pedido), id_tenant }
+            where: { id_pedido: Number(id_pedido), id_tenant },
+            include: { pedido_items: true }
         });
 
         if (!comanda) return res.status(404).json({ message: "Comanda não encontrada." });
 
         const caixaAtivo = await prisma.caixa_pdv.findFirst({
-            where: { id_tenant, status: 'ABERTO' }
+            where: { id_tenant, status: 'ABERTO' },
+            orderBy: { data_abertura: 'desc' }
         });
 
         if (!caixaAtivo) {
             return res.status(400).json({ message: "Caixa fechado. Abra o caixa para receber a comanda." });
         }
 
+        const subtotalOriginal = Number(comanda.preco_total || 0);
+        const descontoVal = Math.max(0, Number(desconto || 0));
+        const taxaServicoVal = Math.max(0, Number(taxa_servico || 0));
+        const totalFinal = Number(Math.max(0, subtotalOriginal - descontoVal + taxaServicoVal).toFixed(2));
+
+        const listaPagamentos = Array.isArray(pagamentos_multiplos) && pagamentos_multiplos.length > 0
+            ? pagamentos_multiplos
+                .filter((p) => Number(p.valor || 0) > 0)
+                .map((p) => ({
+                    metodo: String(p.metodo || p.forma || 'DINHEIRO').trim().toUpperCase(),
+                    valor: Number(Number(p.valor).toFixed(2))
+                }))
+            : null;
+
+        const descricaoPagamento = listaPagamentos
+            ? listaPagamentos.map((p) => p.metodo).join(' + ')
+            : String(metodo_pagamento || 'DINHEIRO').trim().toUpperCase();
+
+        const totalRecebido = valor_recebido !== null && valor_recebido !== undefined && valor_recebido !== ''
+            ? Number(valor_recebido)
+            : (listaPagamentos ? listaPagamentos.reduce((acc, p) => acc + p.valor, 0) : totalFinal);
+        const troco = Number(Math.max(0, totalRecebido - totalFinal).toFixed(2));
+
+        let pedidoAtualizado = null;
+
         await prisma.$transaction(async (tx) => {
-            // 1. Atualiza o Pedido
-            await tx.pedidos.update({
+            // 1. Atualiza o Pedido com o valor final e forma(s) de pagamento
+            pedidoAtualizado = await tx.pedidos.update({
                 where: { id_pedido: comanda.id_pedido },
                 data: {
                     status_comanda: 'FINALIZADO',
                     status_pagamento: 'PAGO',
                     status_entrega: 'Entregue',
-                    metodo_pagamento: metodo_pagamento,
+                    metodo_pagamento: descricaoPagamento,
+                    preco_total: totalFinal,
                     id_caixa_pdv: caixaAtivo.id_caixa
                 }
             });
 
             // 2. Incrementa visualizações dos produtos
-            const itensVendidos = await tx.pedido_items.findMany({ where: { id_pedido: comanda.id_pedido } });
+            const itensVendidos = comanda.pedido_items || [];
             for (const item of itensVendidos) {
                 if (item.id_produto) {
                     await tx.produtos.updateMany({
-                        where: { id_produto: item.id_produto },
+                        where: { id_produto: item.id_produto, id_tenant },
                         data: { visualizacoes: { increment: 1 } }
                     });
                 }
             }
 
-            // 3. Atualiza o saldo do caixa
+            // 3. Atualiza o saldo do caixa com o valor final recebido
             await tx.caixa_pdv.updateMany({
                 where: { id_caixa: caixaAtivo.id_caixa, id_tenant },
-                data: { saldo_sistema: { increment: comanda.preco_total } }
+                data: { saldo_sistema: { increment: totalFinal } }
             });
 
-            // 4. 🟢 MÁGICA: Extrai todos os números separados (Ex: "03 + 02" vira ["03", "02", "3", "Mesa 03"])
-            const nomesMesas = comanda.codigo_comanda.split('+').map(n => n.replace(/[()]/g, '').trim());
+            // 4. Libera TODAS as mesas que fizeram parte dessa comanda (inclusive agrupadas "03 + 02")
+            const codigoStr = String(comanda.codigo_comanda || '');
+            const nomesMesas = codigoStr ? codigoStr.split('+').map(n => n.replace(/[()]/g, '').trim()).filter(Boolean) : [];
             const nomesVariantes = [...nomesMesas];
             nomesMesas.forEach(n => {
                 const num = n.replace(/\D/g, '');
@@ -401,40 +440,154 @@ export const fecharPagamentoComanda = async (req, res, next) => {
                 }
             });
 
-            // Libera TODAS as mesas que fizeram parte dessa comanda de uma vez só!
-            await tx.mesas.updateMany({
-                where: {
-                    id_tenant,
-                    OR: [
-                        { nome: { in: nomesVariantes } },
-                        { mesa_agrupada: { in: nomesVariantes } },
-                        { id_mesa: comanda.id_mesa || -1 }
-                    ]
-                },
-                data: { status: 'LIVRE', mesa_agrupada: null }
-            });
+            const condicoesMesa = [];
+            if (nomesVariantes.length > 0) {
+                condicoesMesa.push({ nome: { in: nomesVariantes } });
+                condicoesMesa.push({ mesa_agrupada: { in: nomesVariantes } });
+            }
+            if (comanda.id_mesa) {
+                condicoesMesa.push({ id_mesa: comanda.id_mesa });
+            }
+
+            if (condicoesMesa.length > 0) {
+                await tx.mesas.updateMany({
+                    where: { id_tenant, OR: condicoesMesa },
+                    data: { status: 'LIVRE', mesa_agrupada: null }
+                });
+            }
         });
 
-        // 5. Integração com o Financeiro
+        // 5. Integração com o Financeiro (suporta pagamento único ou múltiplo)
         try {
-            await gerarRecebivelDePedido(comanda, id_tenant);
-            await registrarEntradaFinanceira({
-                id_pedido: comanda.id_pedido,
-                id_usuario: comanda.id_usuario,
-                gateway_provider: 'PDV',
-                gateway_id: `PDV-${comanda.id_pedido}`,
-                valor_bruto: comanda.preco_total,
-                valor_taxa_real: 0,
-                id_tenant
-            });
-        } catch (finErr) {}
+            await gerarRecebivelDePedido(pedidoAtualizado || { ...comanda, preco_total: totalFinal }, id_tenant);
+            if (listaPagamentos && listaPagamentos.length > 0) {
+                for (let idx = 0; idx < listaPagamentos.length; idx++) {
+                    const pg = listaPagamentos[idx];
+                    await registrarEntradaFinanceira({
+                        id_pedido: comanda.id_pedido,
+                        id_usuario: comanda.id_usuario,
+                        gateway_provider: pg.metodo,
+                        gateway_id: `COMANDA-${comanda.id_pedido}-${idx + 1}`,
+                        valor_bruto: pg.valor,
+                        valor_taxa_real: 0,
+                        id_tenant
+                    });
+                }
+            } else {
+                await registrarEntradaFinanceira({
+                    id_pedido: comanda.id_pedido,
+                    id_usuario: comanda.id_usuario,
+                    gateway_provider: descricaoPagamento,
+                    gateway_id: `PDV-${comanda.id_pedido}`,
+                    valor_bruto: totalFinal,
+                    valor_taxa_real: 0,
+                    id_tenant
+                });
+            }
+        } catch (finErr) {
+            console.warn('[COMANDA FECHAR] Aviso financeiro:', finErr.message);
+        }
+
+        // 6. Emissão Fiscal NFC-e opcional (usando motor fiscal oficial do PDV)
+        let notaFiscal = null;
+        let avisoFiscal = null;
+        if (emitir_fiscal) {
+            try {
+                const itensParaFiscal = (comanda.pedido_items || []).map((i) => ({
+                    id_produto: i.id_produto || null,
+                    nome: i.nome || 'Produto',
+                    quantidade: Number(i.quantidade || 1),
+                    preco: Number(i.preco || 0)
+                }));
+                notaFiscal = await processarEmissaoFiscalVendaPDV({
+                    id_tenant,
+                    pedido: pedidoAtualizado || { ...comanda, preco_total: totalFinal },
+                    itensParaSalvar: itensParaFiscal,
+                    metodo_pagamento: descricaoPagamento,
+                    cpf_cnpj_nota: cpf_cnpj_nota || null,
+                    nome_nota: nome_nota || null,
+                    tipo_documento_fiscal: 'NFCE',
+                    descontoVenda: descontoVal,
+                    pagamentos_multiplos: listaPagamentos,
+                    origem: 'WEB',
+                    ambiente: 'GESTOR_MOBILE'
+                });
+            } catch (fiscErr) {
+                avisoFiscal = fiscErr.message || 'Não foi possível emitir NFC-e automaticamente.';
+                console.warn('[COMANDA FECHAR] Aviso fiscal:', avisoFiscal);
+            }
+        }
+
+        // 7. Impressão opcional do cupom de fechamento na fila em nuvem (AzunImpressora)
+        let impressao = { enviada: false };
+        if (imprimir_cupom) {
+            try {
+                const impPadrao = await prisma.impressoras.findFirst({
+                    where: { id_tenant, is_padrao: true, ativo: true }
+                }) || await prisma.impressoras.findFirst({
+                    where: { id_tenant, ativo: true },
+                    orderBy: { id_impressora: 'asc' }
+                });
+
+                if (impPadrao) {
+                    const jobId = `gestor-${comanda.id_pedido}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+                    const printJob = {
+                        jobId,
+                        tipo: 'CONTA',
+                        mesa: comanda.codigo_comanda || `Comanda #${comanda.id_pedido}`,
+                        id_pedido: comanda.id_pedido,
+                        impressora: impPadrao,
+                        total: totalFinal,
+                        desconto: descontoVal,
+                        taxa_servico: taxaServicoVal,
+                        troco,
+                        itens: (comanda.pedido_items || []).map((i) => ({
+                            nome: i.nome,
+                            quantidade: Number(i.quantidade || 1),
+                            preco: Number(i.preco || 0),
+                            complementos: i.complementos || []
+                        })),
+                        pagamentos: listaPagamentos
+                            ? listaPagamentos.map((p) => ({ label: 'Pgto', metodo: p.metodo, valor: p.valor }))
+                            : [{ label: 'Pgto', metodo: descricaoPagamento, valor: totalFinal }]
+                    };
+                    const cloudAgentOnline = isPrintAgentOnline(id_tenant);
+                    enqueuePrintJobs(id_tenant, jobId, [printJob]);
+                    if (req.app.get('io')) {
+                        req.app.get('io').emit('NOVA_IMPRESSAO', {
+                            id_tenant,
+                            jobId,
+                            cloudAgentOnline,
+                            jobs: [printJob]
+                        });
+                    }
+                    impressao = { enviada: true, jobId, cloudAgentOnline, impressora: impPadrao.nome };
+                }
+            } catch (impErr) {
+                console.warn('[COMANDA FECHAR] Aviso impressão:', impErr.message);
+            }
+        }
 
         if (req.app.get('io')) {
             req.app.get('io').emit('ATUALIZAR_COMANDAS', { id_tenant });
             req.app.get('io').emit('ATUALIZAR_MESAS', { id_tenant });
         }
 
-        res.status(200).json({ message: "Comanda encerrada com sucesso e lançada no fluxo de caixa!" });
+        res.status(200).json({
+            message: "Comanda encerrada com sucesso e lançada no fluxo de caixa!",
+            id_pedido: comanda.id_pedido,
+            codigo_comanda: comanda.codigo_comanda,
+            subtotal: subtotalOriginal,
+            desconto: descontoVal,
+            taxa_servico: taxaServicoVal,
+            total_final: totalFinal,
+            troco,
+            metodo_pagamento: descricaoPagamento,
+            pagamentos: listaPagamentos || [{ metodo: descricaoPagamento, valor: totalFinal }],
+            nota_fiscal: notaFiscal,
+            aviso_fiscal: avisoFiscal,
+            impressao
+        });
     } catch (error) {
         next(error);
     }
