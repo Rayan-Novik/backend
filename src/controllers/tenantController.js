@@ -221,29 +221,13 @@ export const getAllTenants = async (req, res) => {
         }
 
         const tenants = await prisma.tenants.findMany({
-            orderBy: { id: 'desc' },
-            select: {
-                id: true,
-                nome_fantasia: true,
-                razao_social: true,
-                slug: true,
-                dominio_customizado: true,
-                email: true,
-                cpf_cnpj: true,
-                telefone: true,
-                ativo: true,
-                plano: true,
-                status_assinatura: true,
-                data_vencimento: true,
-                criado_em: true,
-                atualizado_em: true,
-                limite_produtos: true,
-                limite_usuarios: true,
-                limite_caixas: true
-            }
+            orderBy: { id: 'desc' }
         });
 
-        res.status(200).json(tenants);
+        // 🔒 Nunca expõe hashes de senha nem tokens de sessão na listagem SaaS
+        const safeTenants = tenants.map(({ hash_senha, sessao_token, ...safe }) => safe);
+
+        res.status(200).json(safeTenants);
     } catch (error) {
         console.error('Erro ao buscar empresas SaaS:', error);
         res.status(500).json({ message: 'Erro ao listar as empresas.' });
