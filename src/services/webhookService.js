@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { PrismaClient } from '@prisma/client';
+import { assertSafeOutboundTarget } from '../utils/ssrfGuard.js';
 const prisma = new PrismaClient();
 
 export const dispatchWebhook = async (id_tenant, evento, payload) => {
@@ -9,8 +10,14 @@ export const dispatchWebhook = async (id_tenant, evento, payload) => {
             where: { id_tenant, evento, ativo: true }
         });
 
-        // 2. Dispara para todas as URLs cadastradas (Geralmente é só uma)
+        // 2. Dispara para todas as URLs cadastradas (com bloqueio anti-SSRF)
         for (const hook of webhooks) {
+            try {
+                await assertSafeOutboundTarget(String(hook.url), { requireHttpUrl: true });
+            } catch (ssrfErr) {
+                console.warn(`🛡️ [Webhook] URL bloqueada por anti-SSRF (${hook.url}): ${ssrfErr.message}`);
+                continue;
+            }
             console.log(`🚀 [Webhook] Enviando evento ${evento} para ${hook.url}`);
             
             // Envia via POST com os dados do pedido

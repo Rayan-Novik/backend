@@ -170,10 +170,18 @@ certificadosRouter.post('/', async (req, res) => {
 
 certificadosRouter.put('/:id', async (req, res) => {
   try {
+    const tenant_id = String(getTenantId(req));
     const { id } = req.params;
     const { senha, arquivo_pfx_base64 } = req.body;
 
     if (!senha || !arquivo_pfx_base64) return res.status(400).json({ error: 'Envie senha e arquivo_pfx_base64' });
+
+    const existente = await prisma.fiscal_certificados.findFirst({
+      where: { id, tenant_id }
+    });
+    if (!existente) {
+      return res.status(404).json({ error: 'Certificado não encontrado.' });
+    }
 
     const pfxBuffer = Buffer.from(arquivo_pfx_base64, 'base64');
     let certMeta;
@@ -187,7 +195,7 @@ certificadosRouter.put('/:id', async (req, res) => {
     const passEnc = encrypt(senha);
 
     const record = await prisma.fiscal_certificados.update({
-      where: { id },
+      where: { id: existente.id },
       data: {
         certificado_base64: certEnc.encryptedData,
         certificado_iv: certEnc.iv,
@@ -210,7 +218,14 @@ certificadosRouter.put('/:id', async (req, res) => {
 
 certificadosRouter.delete('/:id', async (req, res) => {
   try {
-    await prisma.fiscal_certificados.delete({ where: { id: req.params.id } });
+    const tenant_id = String(getTenantId(req));
+    const existente = await prisma.fiscal_certificados.findFirst({
+      where: { id: req.params.id, tenant_id }
+    });
+    if (!existente) {
+      return res.status(404).json({ error: 'Certificado não encontrado.' });
+    }
+    await prisma.fiscal_certificados.delete({ where: { id: existente.id } });
     return res.status(204).send();
   } catch (error) {
     return res.status(500).json({ error: error.message });

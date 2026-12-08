@@ -183,7 +183,7 @@ export const driverLogin = async (req, res, next) => {
             max_km: parseFloat(maxKm || 15)
         };
 
-        const token = generateToken(tokenUserId, loja.id, novaSessaoToken);
+        const token = generateToken(tokenUserId, loja.id, novaSessaoToken, tokenUserId === 'DONO' ? 'DONO' : 'STAFF');
 
         const lojaFisica = await prisma.lojas.findFirst({
             where: { id_tenant, ativo: true },

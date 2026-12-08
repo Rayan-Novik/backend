@@ -216,12 +216,31 @@ export const updateDominioLoja = async (req, res) => {
 
 export const getAllTenants = async (req, res) => {
     try {
-        if (req.tenantId !== 1) {
+        if (req.tenantId !== 1 || req.user?.isCaixaToken) {
             return res.status(403).json({ message: 'Acesso negado. Apenas o Master SaaS pode ver as empresas.' });
         }
 
         const tenants = await prisma.tenants.findMany({
-            orderBy: { id: 'desc' }
+            orderBy: { id: 'desc' },
+            select: {
+                id: true,
+                nome_fantasia: true,
+                razao_social: true,
+                slug: true,
+                dominio_customizado: true,
+                email: true,
+                cpf_cnpj: true,
+                telefone: true,
+                ativo: true,
+                plano: true,
+                status_assinatura: true,
+                data_vencimento: true,
+                criado_em: true,
+                atualizado_em: true,
+                limite_produtos: true,
+                limite_usuarios: true,
+                limite_caixas: true
+            }
         });
 
         res.status(200).json(tenants);
@@ -233,7 +252,7 @@ export const getAllTenants = async (req, res) => {
 
 export const deleteTenant = async (req, res) => {
     try {
-        if (req.tenantId !== 1) {
+        if (req.tenantId !== 1 || req.user?.isCaixaToken) {
             return res.status(403).json({ message: 'Acesso negado. Apenas o Master SaaS pode realizar esta ação.' });
         }
 

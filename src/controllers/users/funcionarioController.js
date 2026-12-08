@@ -50,7 +50,7 @@ export const loginFuncionario = async (req, res, next) => {
             email: funcionario.email,
             codigo_acesso: funcionario.codigo_acesso,
             imagem: funcionario.imagem, // 🟢 AQUI! Retornando a imagem do perfil do funcionário
-            token: generateToken(funcionario.id_funcionario, loja.id, novaSessaoToken),
+            token: generateToken(funcionario.id_funcionario, loja.id, novaSessaoToken, 'STAFF'),
             isAdmin: funcionario.isAdmin,
             role: funcionario.role,
             id_tenant: loja.id,

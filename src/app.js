@@ -145,8 +145,22 @@ const loginLimiter = rateLimit({
     legacyHeaders: false,
     skip: (req) => (req.ip === '127.0.0.1' || req.ip === '::1' || (req.ip && req.ip.includes('127.0.0.1')))
 });
-const CAMINHOS_LOGIN = ['store-login', 'staff-login', 'admin-login', 'google-login', 'forgot-password', 'reset-password']
-    .flatMap(r => [`/api/usuarios/${r}`, `/usuarios/${r}`]);
+const CAMINHOS_LOGIN = [
+    ...['store-login', 'staff-login', 'admin-login', 'google-login', 'forgot-password', 'reset-password']
+        .flatMap(r => [`/api/usuarios/${r}`, `/usuarios/${r}`]),
+    '/api/driver/login',
+    '/driver/login'
+];
+
+// 🔒 SEGURANÇA: limite estrito para cadastro público de novos tenants (evita spam/flood de lojas falsas)
+const registerTenantLimiter = rateLimit({
+    windowMs: 60 * 60 * 1000, // 1 hora
+    max: 5,
+    message: { message: "Muitas tentativas de cadastro. Tente novamente mais tarde." },
+    standardHeaders: true,
+    legacyHeaders: false,
+    skip: (req) => (req.ip === '127.0.0.1' || req.ip === '::1' || (req.ip && req.ip.includes('127.0.0.1')))
+});
 
 // =========================================================
 // 🌐 ROTAS PÚBLICAS GERAIS (Fora do controle de Tenant)
@@ -790,6 +804,7 @@ app.post(['/api/impressoras/fila/:jobId/ack', '/impressoras/fila/:jobId/ack'], (
 // =========================================================
 // APLICA O LIMITER AQUI. ELE VAI FILTRAR QUEM ENTRA E QUEM PASSA DIRETO.
 app.use(CAMINHOS_LOGIN, loginLimiter); // 🔒 limite estrito de login antes do router
+app.use(['/api/tenants/register', '/tenants/register'], registerTenantLimiter); // 🔒 limite estrito de cadastro de tenant
 app.use('/api', globalLimiter, tenantResolver, apiRoutes);
 app.use('/', globalLimiter, tenantResolver, apiRoutes);
 

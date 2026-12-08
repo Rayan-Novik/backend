@@ -24,7 +24,8 @@ export const protect = async (req, res, next) => {
                 req.tenantId = Number(caixaFound.tenant_id);
                 req.user = {
                     id_usuario: 'PDV_CAIXA',
-                    is_dono: true,
+                    isCaixaToken: true,
+                    is_dono: false,
                     isAdmin: true,
                     role: 'ADMIN',
                     id_tenant: req.tenantId,
@@ -60,19 +61,25 @@ export const protect = async (req, res, next) => {
 
             req.tenantId = tenantIdDoToken; 
 
+            // 🔒 SEGURANÇA: separa estritamente tokens de DONO, STAFF e CLIENTE
+            // evitando escalação de privilégio por colisão de ID entre usuarios e funcionarios
+            // e exigindo sessao_token válido sempre que o banco possuir sessão ativa.
+            const rawId = decoded.id_usuario ?? decoded.id;
+            const tipoToken = decoded.tipo || (rawId === 'DONO' ? 'DONO' : (sessaoTokenDoToken ? 'STAFF' : 'CLIENTE'));
+
             // ==============================================================
             // 👑 MÁGICA DO DONO
             // ==============================================================
-            if (decoded.id_usuario === 'DONO' || decoded.id === 'DONO') {
+            if (tipoToken === 'DONO' && (decoded.id_usuario === 'DONO' || decoded.id === 'DONO')) {
                 const loja = await prisma.tenants.findUnique({
                     where: { id: req.tenantId }
                 });
 
-                if (!loja) return res.status(401).json({ message: 'Loja não encontrada para este dono.' });
+                if (!loja || !loja.ativo) return res.status(401).json({ message: 'Loja não encontrada ou inativa.' });
 
-                // 🛑 TRAVA DE SESSÃO ÚNICA (DONO)
-                if (loja.sessao_token && sessaoTokenDoToken && loja.sessao_token !== sessaoTokenDoToken) {
-                    return res.status(401).json({ forceLogout: true, message: 'Sua conta foi acessada em outro dispositivo.' });
+                // 🛑 TRAVA DE SESSÃO ÚNICA (DONO) — exige match exato quando sessao_token está ativa
+                if (loja.sessao_token && (!sessaoTokenDoToken || loja.sessao_token !== sessaoTokenDoToken)) {
+                    return res.status(401).json({ forceLogout: true, message: 'Sua conta foi acessada em outro dispositivo ou a sessão foi revogada.' });
                 }
 
                 req.user = {
@@ -90,20 +97,27 @@ export const protect = async (req, res, next) => {
                 return next(); 
             }
 
-            const userId = Number(decoded.id_usuario || decoded.id);
+            const userId = Number(rawId);
+            if (!Number.isInteger(userId) || userId <= 0) {
+                return res.status(401).json({ message: 'Identificador de usuário inválido no token.' });
+            }
 
             // ==============================================================
-            // 💼 EQUIPE (FUNCIONÁRIOS)
+            // 💼 EQUIPE (FUNCIONÁRIOS) — SOMENTE para tokens explicitamente STAFF
             // ==============================================================
-            const staff = await prisma.funcionarios.findFirst({
-                where: { id_funcionario: userId, id_tenant: req.tenantId, ativo: true },
-                include: { cargos: true }
-            });
+            if (tipoToken === 'STAFF') {
+                const staff = await prisma.funcionarios.findFirst({
+                    where: { id_funcionario: userId, id_tenant: req.tenantId, ativo: true },
+                    include: { cargos: true }
+                });
 
-            if (staff) {
-                // 🛑 TRAVA DE SESSÃO ÚNICA (FUNCIONÁRIO)
-                if (staff.sessao_token && sessaoTokenDoToken && staff.sessao_token !== sessaoTokenDoToken) {
-                    return res.status(401).json({ forceLogout: true, message: 'Sua conta foi acessada em outro dispositivo.' });
+                if (!staff) {
+                    return res.status(401).json({ message: 'Funcionário não encontrado ou inativo nesta loja.' });
+                }
+
+                // 🛑 TRAVA DE SESSÃO ÚNICA (FUNCIONÁRIO) — exige match exato quando sessao_token está ativa
+                if (staff.sessao_token && (!sessaoTokenDoToken || staff.sessao_token !== sessaoTokenDoToken)) {
+                    return res.status(401).json({ forceLogout: true, message: 'Sua conta foi acessada em outro dispositivo ou a sessão foi revogada.' });
                 }
 
                 let permissoes = staff.cargos ? staff.cargos.permissoes : [];
@@ -146,7 +160,7 @@ export const protect = async (req, res, next) => {
             }
 
             // ==============================================================
-            // 🛍️ CLIENTES (Não tem trava de sessão única! Livres para logar onde quiser)
+            // 🛍️ CLIENTES (Isolados — NUNCA consultam tabela de funcionarios)
             // ==============================================================
             const cliente = await prisma.usuarios.findFirst({
                 where: { id_usuario: userId, id_tenant: req.tenantId }, 

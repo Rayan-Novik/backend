@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { PrismaClient } from '@prisma/client';
+import { assertSafeOutboundTarget } from '../../../utils/ssrfGuard.js';
 const prisma = new PrismaClient();
 
 class KanbanService {
@@ -16,6 +17,7 @@ class KanbanService {
         }
 
         const baseUrl = config.base_url;
+        await assertSafeOutboundTarget(String(baseUrl), { requireHttpUrl: true });
 
         return axios.create({
             baseURL: `${baseUrl}/${config.api_id}/kanbanpro`,

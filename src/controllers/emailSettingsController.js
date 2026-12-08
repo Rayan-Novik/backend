@@ -1,6 +1,7 @@
 import nodemailer from 'nodemailer';
 import ConfiguracaoModel from '../models/configuracaoModel.js';
 import { sendRichTestEmail, sendTestScenario } from '../services/emailService.js';
+import { assertSafeOutboundTarget } from '../utils/ssrfGuard.js';
 
 export const getEmailConfig = async (req, res, next) => {
     try {
@@ -23,6 +24,16 @@ export const getEmailConfig = async (req, res, next) => {
 export const testEmailConnection = async (req, res, next) => {
     // 🟢 CORREÇÃO: Lendo as variáveis com o nome exato que o Frontend envia
     const { SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, SMTP_SECURE } = req.body;
+
+    if (!SMTP_HOST || !SMTP_PORT) {
+        return res.status(400).json({ success: false, message: 'Host e Porta SMTP são obrigatórios.' });
+    }
+
+    try {
+        await assertSafeOutboundTarget(String(SMTP_HOST), { port: Number(SMTP_PORT) });
+    } catch (ssrfErr) {
+        return res.status(400).json({ success: false, message: ssrfErr.message });
+    }
 
     try {
         const transporter = nodemailer.createTransport({
@@ -70,6 +81,16 @@ export const updateEmailConfig = async (req, res, next) => {
         } = req.body;
 
         const id_tenant = req.tenantId;
+
+        if (SMTP_HOST && String(SMTP_HOST).trim() !== '') {
+            try {
+                await assertSafeOutboundTarget(String(SMTP_HOST).trim(), {
+                    port: SMTP_PORT ? Number(SMTP_PORT) : null
+                });
+            } catch (ssrfErr) {
+                return res.status(400).json({ message: ssrfErr.message });
+            }
+        }
 
         const updates = [
             ConfiguracaoModel.set('SMTP_HOST', SMTP_HOST || '', id_tenant),

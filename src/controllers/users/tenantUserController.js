@@ -28,7 +28,7 @@ export const loginAdmin = async (req, res, next) => {
                 nome_completo: loja.nome_fantasia || 'Proprietário',
                 email: loja.email,
                 imagem: loja.imagem, // 🟢 AQUI! Retornando a imagem da clínica/empresa
-                token: generateToken('DONO', loja.id, novaSessaoToken), 
+                token: generateToken('DONO', loja.id, novaSessaoToken, 'DONO'), 
                 isAdmin: true, 
                 role: 'ADMIN', 
                 id_tenant: loja.id,

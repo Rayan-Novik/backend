@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import prisma from '../../../config/prisma.js';
 import { getTenantId } from '../shared/tenantHelper.js';
+import { assertSafeOutboundTarget } from '../../../utils/ssrfGuard.js';
 
 export const webhooksRouter = Router();
 
@@ -11,6 +12,12 @@ webhooksRouter.post('/', async (req, res) => {
 
     if (!url || !eventos) {
       return res.status(400).json({ error: 'url e eventos são obrigatórios' });
+    }
+
+    try {
+      await assertSafeOutboundTarget(String(url), { requireHttpUrl: true });
+    } catch (ssrfErr) {
+      return res.status(400).json({ error: ssrfErr.message });
     }
 
     const webhook = await prisma.fiscal_webhooks.create({
@@ -44,15 +51,31 @@ webhooksRouter.get('/', async (req, res) => {
 
 webhooksRouter.put('/:id', async (req, res) => {
   try {
+    const currentTenantId = String(getTenantId(req));
     const { id } = req.params;
     const { tenant_id, id: _id, created_at, updated_at, ...data } = req.body;
+
+    const existente = await prisma.fiscal_webhooks.findFirst({
+      where: { id, tenant_id: currentTenantId }
+    });
+    if (!existente) {
+      return res.status(404).json({ error: 'Webhook não encontrado.' });
+    }
+
+    if (data.url) {
+      try {
+        await assertSafeOutboundTarget(String(data.url), { requireHttpUrl: true });
+      } catch (ssrfErr) {
+        return res.status(400).json({ error: ssrfErr.message });
+      }
+    }
 
     if (data.eventos && Array.isArray(data.eventos)) {
       data.eventos = data.eventos.join(',');
     }
 
     const webhook = await prisma.fiscal_webhooks.update({
-      where: { id },
+      where: { id: existente.id },
       data
     });
     return res.json(webhook);
@@ -63,8 +86,15 @@ webhooksRouter.put('/:id', async (req, res) => {
 
 webhooksRouter.delete('/:id', async (req, res) => {
   try {
+    const currentTenantId = String(getTenantId(req));
+    const existente = await prisma.fiscal_webhooks.findFirst({
+      where: { id: req.params.id, tenant_id: currentTenantId }
+    });
+    if (!existente) {
+      return res.status(404).json({ error: 'Webhook não encontrado.' });
+    }
     await prisma.fiscal_webhooks.delete({
-      where: { id: req.params.id }
+      where: { id: existente.id }
     });
     return res.status(204).send();
   } catch (error) {

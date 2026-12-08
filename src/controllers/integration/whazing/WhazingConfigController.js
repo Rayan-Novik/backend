@@ -1,4 +1,5 @@
 import { PrismaClient } from '@prisma/client';
+import { assertSafeOutboundTarget } from '../../../utils/ssrfGuard.js';
 const prisma = new PrismaClient();
 
 // 🟢 BUSCA AS CONFIGURAÇÕES DA LOJA
@@ -21,6 +22,14 @@ export const updateWhazingConfig = async (req, res) => {
     try {
         const data = req.body;
         const id_tenant = Number(req.tenantId);
+
+        if (data.base_url && String(data.base_url).trim() !== '') {
+            try {
+                await assertSafeOutboundTarget(String(data.base_url).trim(), { requireHttpUrl: true });
+            } catch (ssrfErr) {
+                return res.status(400).json({ error: ssrfErr.message });
+            }
+        }
 
         const config = await prisma.whazing_configuracoes.upsert({
             where: { id_tenant: id_tenant },

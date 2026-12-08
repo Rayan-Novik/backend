@@ -1,6 +1,7 @@
 import prisma from '../../../config/prisma.js';
 import axios from 'axios';
 import crypto from 'crypto';
+import { assertSafeOutboundTarget } from '../../../utils/ssrfGuard.js';
 
 export class WebhookService {
   static async disparar(tenant_id, estabelecimento_id, evento, payload) {
@@ -39,6 +40,13 @@ export class WebhookService {
             .update(JSON.stringify(data))
             .digest('hex');
           headers['x-webhook-signature'] = signature;
+        }
+
+        try {
+          await assertSafeOutboundTarget(String(hook.url), { requireHttpUrl: true });
+        } catch (ssrfErr) {
+          console.warn(`🛡️ [FISCAL WEBHOOK] URL bloqueada por anti-SSRF (${hook.url}): ${ssrfErr.message}`);
+          continue;
         }
 
         axios.post(hook.url, data, { headers, timeout: 5000 }).catch(err => {

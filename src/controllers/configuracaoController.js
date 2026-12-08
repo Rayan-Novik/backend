@@ -247,27 +247,68 @@ export const updateHomepageLayout = async (req, res, next) => {
     }
 };
 
-// 🟢 BUSCAR TODAS AS CONFIGURAÇÕES GERAIS DA LOJA
+// 🔒 SEGURANÇA: proteção contra prototype pollution e vazamento de segredos
+const FORBIDDEN_CONFIG_KEYS = new Set(['__proto__', 'constructor', 'prototype', 'tostring', 'valueof']);
+const SAFE_CONFIG_KEY_REGEX = /^[A-Za-z0-9_.-]{1,100}$/;
+const SENSITIVE_KEY_PATTERNS = [
+    /PASS/i, /SENHA/i, /SECRET/i, /ACCESS_TOKEN/i, /REFRESH_TOKEN/i,
+    /PRIVATE/i, /CERT_SENHA/i, /API_KEY/i, /KANBAN_TOKEN/i, /PAGE_TOKEN/i,
+    /WEBHOOK_SECRET/i, /MERCHANT_KEY/i, /^CSC$/i, /CSC_TOKEN/i
+];
+
+const isValidConfigKey = (chave) => {
+    if (typeof chave !== 'string') return false;
+    const trimmed = chave.trim();
+    if (!SAFE_CONFIG_KEY_REGEX.test(trimmed)) return false;
+    if (FORBIDDEN_CONFIG_KEYS.has(trimmed.toLowerCase())) return false;
+    return true;
+};
+
+const isSensitiveConfigKey = (chave) => {
+    if (typeof chave !== 'string') return false;
+    return SENSITIVE_KEY_PATTERNS.some((rx) => rx.test(chave));
+};
+
+// 🟢 BUSCAR TODAS AS CONFIGURAÇÕES GERAIS DA LOJA (com segredos mascarados)
 export const getConfiguracoesGerais = async (req, res) => {
     try {
         const configuracoes = await prisma.configuracoes.findMany({
             where: { id_tenant: req.tenantId }
         });
-        res.json(configuracoes);
+        const sanitizadas = configuracoes.map((item) => {
+            if (isSensitiveConfigKey(item.chave)) {
+                return { ...item, valor: item.valor ? '********' : '' };
+            }
+            return item;
+        });
+        res.json(sanitizadas);
     } catch (error) {
         res.status(500).json({ message: "Erro ao buscar configurações.", error: error.message });
     }
 };
 
-// 🟢 SALVAR/ATUALIZAR CONFIGURAÇÕES (Dinâmico para qualquer chave)
+// 🟢 SALVAR/ATUALIZAR CONFIGURAÇÕES (Dinâmico para qualquer chave segura)
 export const updateConfiguracoesGerais = async (req, res) => {
     try {
-        const configuracoes = req.body; 
+        const configuracoes = req.body;
         const id_tenant = req.tenantId;
 
-        const promessas = Object.entries(configuracoes).map(([chave, valor]) => {
-            return ConfiguracaoModel.set(String(chave), String(valor), id_tenant);
-        });
+        if (!configuracoes || typeof configuracoes !== 'object' || Array.isArray(configuracoes)) {
+            return res.status(400).json({ message: 'Payload de configurações inválido.' });
+        }
+
+        const entradas = Object.entries(configuracoes);
+        for (const [chave] of entradas) {
+            if (!isValidConfigKey(chave)) {
+                return res.status(400).json({ message: `Chave de configuração inválida ou proibida: ${chave}` });
+            }
+        }
+
+        const promessas = entradas
+            .filter(([chave, valor]) => !(isSensitiveConfigKey(chave) && String(valor) === '********'))
+            .map(([chave, valor]) => {
+                return ConfiguracaoModel.set(String(chave).trim(), String(valor), id_tenant);
+            });
 
         await Promise.all(promessas);
 
@@ -284,10 +325,17 @@ export const updateConfiguracoesGerais = async (req, res) => {
 export const getConfiguracaoByKey = async (req, res, next) => {
     try {
         const { chave } = req.params;
+        if (!isValidConfigKey(chave)) {
+            return res.status(400).json({ message: 'Chave de configuração inválida.' });
+        }
         let valor = await ConfiguracaoModel.get(chave, req.tenantId);
         if (!valor) {
             if (chave === 'UPLOAD_PROVIDER') valor = 'imgbb';
             if (chave === 'ACTIVE_GATEWAY') valor = 'MERCADOPAGO';
+        }
+        // 🔒 Nunca expõe credenciais secretas em texto puro pela rota genérica
+        if (isSensitiveConfigKey(chave)) {
+            return res.json({ chave, configured: Boolean(valor), valor: '' });
         }
         res.json({ chave, valor });
     } catch (error) {
@@ -298,9 +346,16 @@ export const getConfiguracaoByKey = async (req, res, next) => {
 export const saveConfiguracao = async (req, res, next) => {
     try {
         const { chave, valor } = req.body;
-        if (!chave) return res.status(400).json({ message: 'Chave é obrigatória.' });
-        await ConfiguracaoModel.set(chave, valor, req.tenantId);
-        res.json({ message: 'Configuração salva com sucesso.', chave, valor });
+        if (!chave || !isValidConfigKey(chave)) {
+            return res.status(400).json({ message: 'Chave de configuração inválida ou proibida.' });
+        }
+        const chaveLimpa = String(chave).trim();
+        await ConfiguracaoModel.set(chaveLimpa, valor, req.tenantId);
+        res.json({
+            message: 'Configuração salva com sucesso.',
+            chave: chaveLimpa,
+            valor: isSensitiveConfigKey(chaveLimpa) ? '********' : valor
+        });
     } catch (error) {
         next(error);
     }

@@ -1,6 +1,7 @@
 import { PrismaClient } from '@prisma/client';
 import crypto from 'crypto';
 import { dispatchWebhook } from '../services/webhookService.js';
+import { assertSafeOutboundTarget } from '../utils/ssrfGuard.js';
 
 const prisma = new PrismaClient();
 
@@ -304,6 +305,12 @@ export const saveWebhookSettings = async (req, res) => {
         const tenantId = req.user?.id_tenant || req.usuario?.id_tenant || req.tenant_id || req.user?.tenant_id || req.tenantId;
 
         if (!url) return res.status(400).json({ error: 'A URL é obrigatória.' });
+
+        try {
+            await assertSafeOutboundTarget(String(url), { requireHttpUrl: true });
+        } catch (ssrfErr) {
+            return res.status(400).json({ error: ssrfErr.message });
+        }
 
         const existente = await prisma.tenant_webhooks.findFirst({
             where: { id_tenant: Number(tenantId), evento: 'pedido.pago' }

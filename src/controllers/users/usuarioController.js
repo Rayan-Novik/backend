@@ -120,7 +120,7 @@ export const registrarUsuario = async (req, res, next) => {
             nome_completo: novoUsuario.nome_completo,
             email: novoUsuario.email,
             role: 'CLIENTE',
-            token: generateToken(novoUsuario.id_usuario, id_tenant),
+            token: generateToken(novoUsuario.id_usuario, id_tenant, null, 'CLIENTE'),
         });
     } catch (error) {
         next(error);
@@ -225,7 +225,7 @@ export const loginClienteEcommerce = async (req, res, next) => {
             id_usuario: cliente.id_usuario,
             nome_completo: cliente.nome_completo,
             email: cliente.email,
-            token: generateToken(cliente.id_usuario, id_tenant),
+            token: generateToken(cliente.id_usuario, id_tenant, null, 'CLIENTE'),
             role: 'CLIENTE'
         });
 
@@ -275,7 +275,7 @@ export const googleLogin = async (req, res, next) => {
                 id_usuario: usuario.id_usuario,
                 nome_completo: usuario.nome_completo,
                 email: usuario.email,
-                token: generateToken(usuario.id_usuario, id_tenant),
+                token: generateToken(usuario.id_usuario, id_tenant, null, 'CLIENTE'),
                 role: 'CLIENTE'
             });
         } 
@@ -300,7 +300,7 @@ export const googleLogin = async (req, res, next) => {
             id_usuario: novoUsuario.id_usuario,
             nome_completo: novoUsuario.nome_completo,
             email: novoUsuario.email,
-            token: generateToken(novoUsuario.id_usuario, id_tenant),
+            token: generateToken(novoUsuario.id_usuario, id_tenant, null, 'CLIENTE'),
             role: 'CLIENTE'
         });
 
@@ -387,7 +387,7 @@ export const updateUsuarioProfile = async (req, res, next) => {
             id_usuario: updatedUser.id_usuario,
             nome_completo: updatedUser.nome_completo,
             email: updatedUser.email,
-            token: generateToken(updatedUser.id_usuario, id_tenant),
+            token: generateToken(updatedUser.id_usuario, id_tenant, null, 'CLIENTE'),
         });
     } catch (error) {
         next(error);
