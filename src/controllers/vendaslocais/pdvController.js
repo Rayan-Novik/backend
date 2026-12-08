@@ -259,9 +259,30 @@ export const conferirFechamento = async (req, res, next) => {
 
         const saldoSistemaTotal = Number(caixa.saldo_sistema);
         const saldoFinalInformado = Number(resultado.reduce((acc, curr) => acc + curr.informado, 0).toFixed(2));
+        const totalVendasBruto = Number(vendas.reduce((acc, v) => acc + Number(v._sum.preco_total || 0), 0).toFixed(2));
+        const totalSuprimentos = Number(
+            movsDetalhadas
+                .filter(m => m.tipo === 'ENTRADA' && m.motivo !== 'Saldo Inicial (Abertura)')
+                .reduce((acc, m) => acc + Number(m.valor || 0), 0)
+                .toFixed(2)
+        );
+        const totalSangrias = Number(
+            movsDetalhadas
+                .filter(m => m.tipo === 'SAIDA')
+                .reduce((acc, m) => acc + Number(m.valor || 0), 0)
+                .toFixed(2)
+        );
+        const qtdVendasTurno = await prisma.pedidos.count({
+            where: { id_caixa_pdv: caixa.id_caixa, status_pagamento: 'PAGO', id_tenant }
+        });
 
         res.json({
             conferencia: resultado,
+            saldo_inicial: Number(caixa.saldo_inicial || 0),
+            total_vendas_bruto: totalVendasBruto,
+            qtd_vendas: qtdVendasTurno,
+            total_suprimentos: totalSuprimentos,
+            total_sangrias: totalSangrias,
             saldo_sistema_total: saldoSistemaTotal,
             saldo_informado_total: saldoFinalInformado,
             divergencia_total: Number((saldoFinalInformado - saldoSistemaTotal).toFixed(2))
