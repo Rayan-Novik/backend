@@ -49,10 +49,19 @@ export const apiKeyAuth = async (req, res, next) => {
     }
 };
 
+// O painel (IntegrationApiPage) grava READ_/WRITE_..., e as rotas /v1 pedem ler_/escrever_...: os dois nomes valem.
+const PERMISSAO_EQUIVALENTE = {
+    ler_pedidos: 'READ_PEDIDOS', escrever_pedidos: 'WRITE_PEDIDOS',
+    ler_produtos: 'READ_PRODUTOS', escrever_produtos: 'WRITE_PRODUTOS',
+    ler_clientes: 'READ_CLIENTES', escrever_clientes: 'WRITE_CLIENTES',
+};
+for (const [antigo, novo] of Object.entries(PERMISSAO_EQUIVALENTE)) PERMISSAO_EQUIVALENTE[novo] = antigo;
+
 export const requirePermission = (permissaoNecessaria) => {
     return (req, res, next) => {
         const permissoesDaChave = req.api_permissoes || [];
-        if (!permissoesDaChave.includes(permissaoNecessaria)) {
+        const equivalente = PERMISSAO_EQUIVALENTE[permissaoNecessaria];
+        if (!permissoesDaChave.includes(permissaoNecessaria) && !(equivalente && permissoesDaChave.includes(equivalente))) {
             return res.status(403).json({ 
                 error: 'Acesso Negado.', 
                 detalhe: `Sua chave não possui a permissão '${permissaoNecessaria}'.` 
