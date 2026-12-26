@@ -4,7 +4,7 @@ import axios from 'axios';
 import { PrismaClient } from '@prisma/client';
 
 const prisma = new PrismaClient();
-const IFOOD_API_URL = 'https://merchant-api.ifood.com.br';
+const { IFOOD_API_URL } = ifoodService;
 
 export const syncProdutoToIfood = async (req, res, next) => {
     try {

@@ -219,6 +219,10 @@ model produtos {
   ifood_restricoes            String?                       @db.VarChar(255) 
   tempo_duracao               Int?                          @default(60)
   unidade                     produtos_unidade              @default(UN)
+  // Embalagem de compra: ex. compra em CX (unidade_compra) com 12 UN (fator_compra)
+  unidade_compra              String?                       @db.VarChar(6)
+  fator_compra                Decimal?                      @db.Decimal(10, 3)
+  vinculos_fornecedor         produto_fornecedor_vinculos[]
   tipo_produto                produtos_tipo_produto         @default(FINAL)
   estoque_minimo              Decimal?                      @default(0.000) @db.Decimal(10, 3)
 
@@ -238,6 +242,8 @@ model produtos {
   cClassTrib                  String?                       @db.VarChar(20)
   aliq_ibs                    Decimal?                      @default(0.00) @db.Decimal(5, 2) // Reforma Tributária
   aliq_cbs                    Decimal?                      @default(0.00) @db.Decimal(5, 2) // Reforma Tributária
+  cst_ibs_cbs                 String?                       @db.VarChar(3) // Reforma Tributária: CST do IBS/CBS (3 primeiros dígitos do cClassTrib)
+  nbs                         String?                       @db.VarChar(20) // Reforma Tributária: código NBS (serviços)
   
 
   // 🟢 CAMPOS EXCLUSIVOS PARA SINCRONIZAÇÃO HÍBRIDA
@@ -763,6 +769,10 @@ model fornecedores {
   email                   String?                   @db.VarChar(100)
   responsavel             String?                   @db.VarChar(100)
   endereco                String?                   @db.VarChar(255)
+  inscricao_estadual      String?                   @db.VarChar(20)
+  uf                      String?                   @db.VarChar(2)
+  cidade                  String?                   @db.VarChar(100)
+  cep                     String?                   @db.VarChar(9)
   reputacao               Float?                    @default(0) @db.Float
   prazo_medio             Int?
   status                  String?                   @default("Ativo") @db.VarChar(20)
@@ -827,6 +837,70 @@ model IfoodAuth {
   updatedAt    DateTime? @default(now()) @db.DateTime(0)
   clientId     String?   @db.Text
   clientSecret String?   @db.Text
+  // DISTRIBUIDO = app único da Azun (lojista autoriza com código). CENTRALIZADO = credenciais próprias (legado)
+  tipo_app     String    @default("CENTRALIZADO") @db.VarChar(20)
+  merchantName String?   @db.VarChar(255)
+  ultimo_polling DateTime? @db.DateTime(0)
+  ultimo_erro  String?   @db.VarChar(500)
+}
+
+// Vínculo em andamento (código mostrado ao lojista, vale 10 minutos)
+model ifood_vinculos {
+  id            Int      @id @default(autoincrement())
+  id_tenant     Int      @unique
+  user_code     String   @db.VarChar(50)
+  verifier      String   @db.Text
+  url           String   @db.VarChar(500)
+  expira_em     DateTime @db.DateTime(0)
+  // Token obtido mas loja ainda não escolhida (token com várias lojas)
+  token_temp    String?  @db.Text
+  refresh_temp  String?  @db.Text
+  expira_token  DateTime? @db.DateTime(0)
+  criado_em     DateTime @default(now()) @db.DateTime(0)
+}
+
+// Pedidos recebidos do iFood (o JSON completo fica aqui; o pedido normal fica em pedidos)
+model ifood_pedidos {
+  id               Int      @id @default(autoincrement())
+  id_tenant        Int
+  id_pedido        Int?
+  ifood_order_id   String   @unique @db.VarChar(64)
+  merchant_id      String   @db.VarChar(64)
+  display_id       String?  @db.VarChar(20)
+  status           String   @default("PLACED") @db.VarChar(40)
+  status_logistica String?  @db.VarChar(40)
+  order_type       String?  @db.VarChar(20)
+  order_timing     String?  @db.VarChar(20)
+  entregue_por     String?  @db.VarChar(20)
+  codigo_coleta    String?  @db.VarChar(20)
+  agendado_para    DateTime? @db.DateTime(0)
+  confirmar_ate    DateTime? @db.DateTime(0)
+  total            Decimal  @default(0) @db.Decimal(10, 2)
+  a_receber        Decimal  @default(0) @db.Decimal(10, 2)
+  is_test          Boolean  @default(false)
+  cancelamento     Json?
+  disputa          Json?
+  estoque_baixado  Boolean  @default(false)
+  dados            Json
+  criado_em        DateTime @default(now()) @db.DateTime(0)
+  atualizado_em    DateTime @default(now()) @updatedAt @db.DateTime(0)
+
+  @@index([id_tenant, status], map: "idx_ifood_pedidos_tenant_status")
+}
+
+// Eventos já processados (evita processar duas vezes — exigência do iFood)
+model ifood_eventos {
+  id            Int      @id @default(autoincrement())
+  id_tenant     Int
+  event_id      String   @unique @db.VarChar(64)
+  order_id      String?  @db.VarChar(64)
+  code          String   @db.VarChar(10)
+  full_code     String?  @db.VarChar(60)
+  criado_ifood  DateTime? @db.DateTime(3)
+  dados         Json?
+  processado_em DateTime @default(now()) @db.DateTime(0)
+
+  @@index([id_tenant, order_id], map: "idx_ifood_eventos_pedido")
 }
 
 model caixa_pdv {
@@ -2092,6 +2166,8 @@ model fiscal_produtos {
   aliquota_pis       Decimal? @db.Decimal(5, 2)
   aliquota_cofins    Decimal? @db.Decimal(5, 2)
   cClassTrib         String?
+  cst_ibs_cbs        String?  @db.VarChar(3)
+  nbs                String?  @db.VarChar(20)
   aliquota_ibs       Decimal? @db.Decimal(5, 2)
   aliquota_cbs       Decimal? @db.Decimal(5, 2)
 
@@ -2112,7 +2188,10 @@ model fiscal_cenarios_fiscais {
   finalidade        Int
   modelo            String
   cfop_padrao       String
-
+  // CFOP por destino (vazio = o sistema usa a correspondência automática)
+  cfop_interestadual             String?  @db.VarChar(4)
+  cfop_interestadual_nao_contrib String?  @db.VarChar(4)
+  cfop_exterior                  String?  @db.VarChar(4)
   movimenta_estoque Boolean  @default(true)
   gera_financeiro   Boolean  @default(true)
 
@@ -2511,4 +2590,21 @@ model pdv_dispositivos {
   @@index([tenant_id])
   @@index([caixa_id])
   @@map("pdv_dispositivos")
+}
+// Lembra qual item da nota de cada fornecedor corresponde a qual produto da loja
+// (preenchido sozinho ao lançar uma nota de compra)
+model produto_fornecedor_vinculos {
+  id                Int       @id @default(autoincrement())
+  id_tenant         Int
+  id_produto        Int
+  cnpj_fornecedor   String    @db.VarChar(14)
+  codigo_fornecedor String    @db.VarChar(60)
+  ean               String?   @db.VarChar(14)
+  unidade_compra    String?   @db.VarChar(6)
+  fator             Decimal   @default(1.000) @db.Decimal(10, 3)
+  atualizado_em     DateTime  @default(now()) @updatedAt
+  produto           produtos  @relation(fields: [id_produto], references: [id_produto], onDelete: Cascade)
+
+  @@unique([id_tenant, cnpj_fornecedor, codigo_fornecedor], map: "uk_vinculo_fornecedor_item")
+  @@index([id_produto], map: "idx_vinculo_produto")
 }

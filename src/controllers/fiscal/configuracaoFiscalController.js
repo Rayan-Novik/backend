@@ -127,14 +127,10 @@ export const upsertConfiguracaoFiscal = async (req, res) => {
         }
 
         // Tenta achar empresa existente para preenchimento de campos omitidos
+        // Cada loja tem UMA empresa: procura só dentro da própria loja (nunca pelo CNPJ de outra loja)
         let empresaExistente = await prisma.fiscal_empresas.findFirst({
-            where: {
-                OR: [
-                    ...(dados.id ? [{ id: String(dados.id) }] : []),
-                    ...(cnpjLimpo ? [{ cnpj: cnpjLimpo }] : []),
-                    { tenant_id }
-                ]
-            },
+            where: { tenant_id: String(tenant_id) },
+            orderBy: { created_at: 'asc' },
             include: { estabelecimentos: true }
         });
 
@@ -175,16 +171,14 @@ export const upsertConfiguracaoFiscal = async (req, res) => {
             email: dados.email || null
         };
 
-        let empresa = await prisma.fiscal_empresas.findFirst({
-            where: {
-                OR: [
-                    ...(dados.id ? [{ id: String(dados.id) }] : []),
-                    { cnpj: cnpjLimpo },
-                    { tenant_id }
-                ]
-            },
-            include: { estabelecimentos: true }
+        const cnpjEmOutraLoja = await prisma.fiscal_empresas.findFirst({
+            where: { cnpj: cnpjLimpo, NOT: { tenant_id: String(tenant_id) } }
         });
+        if (cnpjEmOutraLoja) {
+            return res.status(409).json({ message: 'Este CNPJ já está cadastrado em outra loja. Cada loja tem o seu próprio cadastro fiscal.' });
+        }
+
+        let empresa = empresaExistente;
 
         if (empresa) {
             empresa = await prisma.fiscal_empresas.update({

@@ -44,7 +44,10 @@ export async function syncProductToFiscal(produtoPrisma, rawData = {}, acao = 'P
       aliquota_ipi: Number(rawData.aliquota_ipi ?? produtoPrisma.aliq_ipi ?? 0),
       aliquota_pis: Number(rawData.aliquota_pis ?? produtoPrisma.aliq_pis ?? 0),
       aliquota_cofins: Number(rawData.aliquota_cofins ?? produtoPrisma.aliq_cofins ?? 0),
-      cClassTrib: rawData.cClassTrib || produtoPrisma.cClassTrib || '410001',
+      // Sem classificação informada = tributação integral (000001). Antes caía em 410001 (imune), errado para mercadoria comum.
+      cClassTrib: rawData.cClassTrib || produtoPrisma.cClassTrib || '000001',
+      cst_ibs_cbs: rawData.cst_ibs_cbs || produtoPrisma.cst_ibs_cbs || null,
+      nbs: rawData.nbs || produtoPrisma.nbs || null,
       aliquota_ibs: Number(rawData.aliquota_ibs ?? produtoPrisma.aliq_ibs ?? 0),
       aliquota_cbs: Number(rawData.aliquota_cbs ?? produtoPrisma.aliq_cbs ?? 0)
     };

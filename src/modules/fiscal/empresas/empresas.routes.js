@@ -39,6 +39,20 @@ empresasRouter.post('/', async (req, res) => {
       logradouro, numero, bairro, municipio, codigo_municipio_ibge, uf, cep, pais, telefone, email, csc, id_token_csc
     } = req.body;
 
+    // Regra: cada loja tem UMA empresa (um CNPJ) e os dados de uma loja nunca vão para outra.
+    const cnpjLimpo = String(cnpj || '').replace(/\D/g, '');
+    const daLoja = await prisma.fiscal_empresas.findFirst({ where: { tenant_id: String(tenant_id) } });
+    if (id && (!daLoja || daLoja.id !== String(id))) {
+      return res.status(404).json({ error: 'Empresa não encontrada nesta loja.' });
+    }
+    if (!id && daLoja) {
+      return res.status(409).json({ error: `Esta loja já tem uma empresa cadastrada (${daLoja.razao_social}). Cada loja tem apenas um CNPJ: edite os dados da empresa existente.` });
+    }
+    if (cnpjLimpo) {
+      const outra = await prisma.fiscal_empresas.findFirst({ where: { cnpj: cnpjLimpo, NOT: { tenant_id: String(tenant_id) } } });
+      if (outra) return res.status(409).json({ error: 'Este CNPJ já está cadastrado em outra loja.' });
+    }
+
     let empresa;
     if (id) {
       empresa = await prisma.$transaction(async (tx) => {

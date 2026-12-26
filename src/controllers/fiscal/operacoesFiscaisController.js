@@ -2,6 +2,7 @@ import prisma from '../../config/prisma.js';
 import { decrypt as decryptUserField } from '../../services/cryptoService.js';
 import { getTenantId } from '../../modules/fiscal/shared/tenantHelper.js';
 import { NFeService } from '../../modules/fiscal/services/NFeService.js';
+import { lerXmlCompra, conferirNotaCompra, sugerirVinculos } from '../../modules/fiscal/entrada/entradaXml.js';
 
 const extractXmlTag = (xml, tag) => {
     const match = xml.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`, 'i'));
@@ -265,166 +266,217 @@ export const emitirNotaSaida = async (req, res) => {
 
 // ============================================================================
 // 📥 POST /api/fiscal/entrada/importar (Lê arquivo XML de Fornecedor)
+// Só lê e confere: nada é gravado aqui.
 // ============================================================================
+const tenantNumerico = (req) => {
+    const t = Number(req.tenantId ?? req.user?.id_tenant ?? req.tenant_id);
+    return Number.isInteger(t) && t > 0 ? t : null;
+};
+
 export const importarXmlEntrada = async (req, res) => {
     try {
         if (!req.file) {
             return res.status(400).json({ message: 'Nenhum arquivo XML enviado.' });
         }
+        const tenantId = tenantNumerico(req);
+        if (!tenantId) return res.status(400).json({ message: 'Loja não identificada. Entre de novo no painel.' });
 
         const xmlContent = req.file.buffer.toString('utf-8');
+        const nota = lerXmlCompra(xmlContent);
+        const { erros, avisos } = await conferirNotaCompra(prisma, tenantId, nota);
 
-        const emitBlock = extractXmlTag(xmlContent, 'emit');
-        const ideBlock = extractXmlTag(xmlContent, 'ide');
-        const totalBlock = extractXmlTag(xmlContent, 'ICMSTot');
+        // Fornecedor já cadastrado na loja?
+        const fornecedorExistente = nota.fornecedor.cnpj
+            ? await prisma.fornecedores.findFirst({
+                where: { id_tenant: tenantId, documento: nota.fornecedor.cnpj },
+                select: { id_fornecedor: true, nome_loja: true },
+            })
+            : null;
 
-        const cnpjFornecedor = extractXmlTag(emitBlock, 'CNPJ') || extractXmlTag(emitBlock, 'CPF');
-        const nomeFornecedor = extractXmlTag(emitBlock, 'xFant') || extractXmlTag(emitBlock, 'xNome') || 'Fornecedor XML';
-        const numeroNota = Number(extractXmlTag(ideBlock, 'nNF')) || 1;
-        const serieNota = Number(extractXmlTag(ideBlock, 'serie')) || 1;
-        const valorTotal = Number(extractXmlTag(totalBlock, 'vNF')) || 0;
-
-        const chaveMatch = xmlContent.match(/Id="NFe(\d{44})"/i) || xmlContent.match(/<chNFe>(\d{44})<\/chNFe>/i);
-        const chaveAcesso = chaveMatch ? chaveMatch[1] : null;
-
-        const detMatches = [...xmlContent.matchAll(/<det[^>]*>([\s\S]*?)<\/det>/gi)];
-        const itens = detMatches.map(m => {
-            const detXml = m[1];
-            const prodXml = extractXmlTag(detXml, 'prod');
-            const eanRaw = extractXmlTag(prodXml, 'cEAN');
-            return {
-                codigo: extractXmlTag(prodXml, 'cProd'),
-                ean: eanRaw && eanRaw !== 'SEM GTIN' ? eanRaw : '',
-                nome: extractXmlTag(prodXml, 'xProd'),
-                ncm: extractXmlTag(prodXml, 'NCM'),
-                cfop: extractXmlTag(prodXml, 'CFOP'),
-                unidade: extractXmlTag(prodXml, 'uCom') || 'UN',
-                quantidade: Number(extractXmlTag(prodXml, 'qCom')) || 1,
-                valor_unitario: Number(extractXmlTag(prodXml, 'vUnCom')) || 0,
-                valor_total: Number(extractXmlTag(prodXml, 'vProd')) || 0
-            };
-        });
-
-        if (itens.length === 0) {
-            return res.status(400).json({ message: 'Não foi possível encontrar itens (<det>) no arquivo XML.' });
-        }
+        const sugestoes = await sugerirVinculos(prisma, tenantId, nota);
+        nota.itens = nota.itens.map((item, i) => ({ ...item, ...sugestoes[i] }));
 
         return res.status(200).json({
-            chave_acesso: chaveAcesso,
-            numero_nota: numeroNota,
-            serie: serieNota,
-            valor_total: valorTotal,
+            ...nota,
             xml_gerado: xmlContent,
-            fornecedor: {
-                cnpj: cnpjFornecedor,
-                nome_loja: nomeFornecedor
-            },
-            itens
+            fornecedor: { ...nota.fornecedor, id_fornecedor: fornecedorExistente?.id_fornecedor || null, ja_cadastrado: !!fornecedorExistente },
+            erros,
+            avisos,
+            pode_lancar: erros.length === 0,
         });
     } catch (error) {
         console.error('Erro ao ler XML de entrada:', error);
-        return res.status(500).json({ message: 'Erro ao processar arquivo XML: ' + error.message });
+        return res.status(400).json({ message: 'Não foi possível ler o XML: ' + error.message });
     }
 };
 
 // ============================================================================
 // ✅ POST /api/fiscal/entrada/confirmar (Confirma entrada do XML e atualiza estoque)
+// O XML é lido de novo aqui: a chave, o fornecedor e os valores vêm do XML,
+// e do navegador só se aceita o vínculo item → produto e o fator de conversão.
 // ============================================================================
 export const confirmarXmlEntrada = async (req, res) => {
     try {
-        const tenant_id = getTenantId(req);
-        const idTenantInt = Number(tenant_id) || 1;
-        const dadosNota = req.body;
+        const tenantId = tenantNumerico(req);
+        if (!tenantId) return res.status(400).json({ message: 'Loja não identificada. Entre de novo no painel.' });
 
-        if (!dadosNota || !Array.isArray(dadosNota.itens)) {
-            return res.status(400).json({ message: 'Dados da nota inválidos.' });
+        const corpo = req.body || {};
+        if (!corpo.xml_gerado || !Array.isArray(corpo.itens)) {
+            return res.status(400).json({ message: 'Envie o XML e os itens da nota.' });
         }
 
+        const nota = lerXmlCompra(corpo.xml_gerado);
+        const { erros } = await conferirNotaCompra(prisma, tenantId, nota);
+        if (erros.length) return res.status(400).json({ message: erros.join(' '), erros });
+
+        if (corpo.itens.length !== nota.itens.length) {
+            return res.status(400).json({ message: 'A lista de itens não corresponde ao XML. Leia o arquivo de novo.' });
+        }
+
+        // Vínculos vindos da tela: só produtos desta loja
+        const vinculos = nota.itens.map((item, i) => {
+            const enviado = corpo.itens[i] || {};
+            const idProd = enviado.id_produto_vinculado ? Number(enviado.id_produto_vinculado) : null;
+            const fator = Number(enviado.fator_conversao) > 0 ? Math.round(Number(enviado.fator_conversao) * 1000) / 1000 : 1;
+            const cfop = /^[123]\d{3}$/.test(String(enviado.cfop || '')) ? String(enviado.cfop) : item.cfop;
+            return { item, idProd, fator, cfop };
+        });
+        const idsVinculados = [...new Set(vinculos.map(v => v.idProd).filter(Boolean))];
+        if (idsVinculados.length) {
+            const daLoja = await prisma.produtos.findMany({
+                where: { id_produto: { in: idsVinculados }, id_tenant: tenantId },
+                select: { id_produto: true },
+            });
+            if (daLoja.length !== idsVinculados.length) {
+                return res.status(400).json({ message: 'Um dos produtos escolhidos não pertence a esta loja.' });
+            }
+        }
+
+        const dataEmissao = nota.data_emissao ? new Date(nota.data_emissao) : new Date();
+
         const resultado = await prisma.$transaction(async (tx) => {
+            // Fornecedor: procura pelo CNPJ/CPF na loja; cria ou completa os dados que faltam
             let fornecedorId = null;
-            if (dadosNota.fornecedor?.cnpj) {
-                const cnpjLimpo = String(dadosNota.fornecedor.cnpj).replace(/\D/g, '');
-                let forn = await tx.fornecedores.findFirst({
-                    where: { cnpj: cnpjLimpo, id_tenant: idTenantInt }
+            const f = nota.fornecedor;
+            if (f.cnpj) {
+                const existente = await tx.fornecedores.findFirst({
+                    where: { id_tenant: tenantId, documento: f.cnpj },
                 });
-                if (!forn) {
-                    forn = await tx.fornecedores.create({
+                if (existente) {
+                    const completar = {};
+                    for (const campo of ['inscricao_estadual', 'uf', 'cidade', 'cep', 'endereco']) {
+                        if (!existente[campo] && f[campo]) completar[campo] = f[campo];
+                    }
+                    if (!existente.contato_whats && f.telefone) completar.contato_whats = f.telefone.slice(0, 20);
+                    if (Object.keys(completar).length) {
+                        await tx.fornecedores.update({ where: { id_fornecedor: existente.id_fornecedor }, data: completar });
+                    }
+                    fornecedorId = existente.id_fornecedor;
+                } else {
+                    const novo = await tx.fornecedores.create({
                         data: {
-                            id_tenant: idTenantInt,
-                            nome_loja: dadosNota.fornecedor.nome_loja || 'Fornecedor XML',
-                            cnpj: cnpjLimpo
-                        }
+                            id_tenant: tenantId,
+                            nome_loja: f.nome_loja.slice(0, 255),
+                            documento: f.cnpj,
+                            responsavel: f.razao_social ? f.razao_social.slice(0, 100) : null,
+                            inscricao_estadual: f.inscricao_estadual,
+                            uf: f.uf,
+                            cidade: f.cidade,
+                            cep: f.cep,
+                            endereco: f.endereco ? f.endereco.slice(0, 255) : null,
+                            contato_whats: f.telefone ? f.telefone.slice(0, 20) : null,
+                        },
                     });
-                }
-                fornecedorId = forn.id_fornecedor;
-            }
-
-            for (const item of dadosNota.itens) {
-                if (item.id_produto_vinculado) {
-                    const idProd = Number(item.id_produto_vinculado);
-                    const fator = Number(item.fator_conversao) || 1;
-                    const entradaReal = Math.round(Number(item.quantidade) * fator);
-                    const custoUnReal = Number(item.valor_unitario) / fator;
-
-                    const prodAtualizado = await tx.produtos.update({
-                        where: { id_produto: idProd },
-                        data: {
-                            estoque: { increment: entradaReal },
-                            preco_custo: custoUnReal,
-                            ...(item.ncm ? { ncm: String(item.ncm).replace(/\D/g, '') } : {})
-                        }
-                    });
-
-                    await tx.movimentacaoEstoque.create({
-                        data: {
-                            id_produto: idProd,
-                            quantidade: entradaReal,
-                            tipo: 'ENTRADA',
-                            saldo_momento: prodAtualizado.estoque,
-                            motivo: `Entrada XML Nota #${dadosNota.numero_nota || 'S/N'}`,
-                            origem_destino: dadosNota.fornecedor?.nome_loja || 'Fornecedor XML',
-                            custo_unitario: custoUnReal
-                        }
-                    });
+                    fornecedorId = novo.id_fornecedor;
                 }
             }
 
-            const notaCriada = await tx.notas_fiscais.create({
+            for (const { item, idProd, fator } of vinculos) {
+                if (!idProd) continue;
+
+                // Lembra o vínculo deste item do fornecedor para as próximas notas
+                const codigoItem = String(item.codigo || '').slice(0, 60);
+                if (f.cnpj && codigoItem) {
+                    const unCompra = String(item.unidade || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) || null;
+                    await tx.produto_fornecedor_vinculos.upsert({
+                        where: { id_tenant_cnpj_fornecedor_codigo_fornecedor: { id_tenant: tenantId, cnpj_fornecedor: f.cnpj, codigo_fornecedor: codigoItem } },
+                        create: { id_tenant: tenantId, id_produto: idProd, cnpj_fornecedor: f.cnpj, codigo_fornecedor: codigoItem, ean: item.ean || null, unidade_compra: unCompra, fator },
+                        update: { id_produto: idProd, ean: item.ean || null, unidade_compra: unCompra, fator },
+                    });
+                    // Produto sem embalagem de compra configurada: aprende com esta nota
+                    if (fator !== 1 && unCompra) {
+                        await tx.produtos.updateMany({
+                            where: { id_produto: idProd, id_tenant: tenantId, unidade_compra: null },
+                            data: { unidade_compra: unCompra, fator_compra: fator },
+                        });
+                    }
+                }
+                // Estoque aceita 3 casas decimais (venda em KG, L, M)
+                const entradaReal = Math.round(item.quantidade * fator * 1000) / 1000;
+                const custoUnReal = item.valor_unitario / fator;
+
+                const prodAtualizado = await tx.produtos.update({
+                    where: { id_produto: idProd },
+                    data: {
+                        estoque: { increment: entradaReal },
+                        preco_custo: custoUnReal,
+                        ...(item.ncm ? { ncm: String(item.ncm).replace(/\D/g, '') } : {}),
+                        ...(fornecedorId ? { id_fornecedor: fornecedorId } : {}),
+                    },
+                });
+
+                await tx.movimentacaoEstoque.create({
+                    data: {
+                        id_produto: idProd,
+                        quantidade: entradaReal,
+                        tipo: 'ENTRADA',
+                        saldo_momento: prodAtualizado.estoque,
+                        motivo: `Entrada XML Nota #${nota.numero_nota || 'S/N'}`,
+                        origem_destino: `${f.nome_loja || 'Fornecedor XML'} · custo un. R$ ${custoUnReal.toFixed(2)}`.slice(0, 255),
+                    },
+                });
+            }
+
+            return tx.notas_fiscais.create({
                 data: {
-                    id_tenant: idTenantInt,
+                    id_tenant: tenantId,
                     id_fornecedor: fornecedorId,
                     tipo_operacao: 'ENTRADA',
                     tipo_nota: 'NFE',
-                    numero_nota: Number(dadosNota.numero_nota) || 1,
-                    serie: Number(dadosNota.serie) || 1,
-                    chave_acesso: dadosNota.chave_acesso || null,
+                    numero_nota: nota.numero_nota || 0,
+                    serie: nota.serie,
+                    chave_acesso: nota.chave_acesso,
                     status: 'AUTORIZADA',
-                    motivo_status: 'Nota de Entrada importada via XML',
-                    xml_gerado: dadosNota.xml_gerado || null,
-                    valor_produtos: Number(dadosNota.valor_total) || 0,
-                    valor_total: Number(dadosNota.valor_total) || 0,
+                    motivo_status: `Nota de compra importada via XML${nota.ambiente === '2' ? ' (homologação)' : ''}`,
+                    protocolo_sefaz: nota.protocolo,
+                    xml_gerado: corpo.xml_gerado,
+                    valor_produtos: nota.valor_produtos,
+                    valor_total: nota.valor_total,
+                    data_emissao: Number.isNaN(dataEmissao.getTime()) ? new Date() : dataEmissao,
                     itens: {
-                        create: dadosNota.itens.map(i => ({
-                            id_produto: i.id_produto_vinculado ? Number(i.id_produto_vinculado) : null,
-                            nome_produto: i.nome || 'Item XML',
-                            quantidade: Number(i.quantidade) || 1,
-                            valor_unitario: Number(i.valor_unitario) || 0,
-                            valor_total: Number(i.valor_total) || (Number(i.quantidade || 1) * Number(i.valor_unitario || 0)),
-                            cfop: i.cfop || '1102',
-                            ncm: i.ncm || '00000000'
-                        }))
-                    }
-                }
+                        create: vinculos.map(({ item, idProd, cfop }) => ({
+                            id_produto: idProd,
+                            nome_produto: item.nome || 'Item XML',
+                            quantidade: item.quantidade,
+                            valor_unitario: item.valor_unitario,
+                            valor_total: item.valor_total,
+                            cfop,
+                            ncm: item.ncm || '00000000',
+                            cest: item.cest || null,
+                        })),
+                    },
+                },
             });
-
-            return notaCriada;
         });
 
         return res.status(200).json({
-            message: 'Nota de entrada confirmada e estoque atualizado com sucesso!',
-            nota: resultado
+            message: 'Nota de compra lançada e estoque atualizado.',
+            nota: { id_nota: resultado.id_nota, numero_nota: resultado.numero_nota, id_fornecedor: resultado.id_fornecedor },
         });
     } catch (error) {
+        if (error.code === 'P2002') {
+            return res.status(409).json({ message: 'Esta nota já foi lançada antes.' });
+        }
         console.error('Erro ao confirmar XML de entrada:', error);
         return res.status(500).json({ message: 'Erro ao salvar a nota: ' + error.message });
     }

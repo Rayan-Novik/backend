@@ -28,6 +28,7 @@ import { certificadosRouter } from '../modules/fiscal/certificados/certificados.
 import { seriesRouter } from '../modules/fiscal/series-numeracao/series.routes.js';
 import { tabelasRouter } from '../modules/fiscal/tabelas-fiscais/tabelas.routes.js';
 import { regrasRouter } from '../modules/fiscal/regras-tributarias/regras.routes.js';
+import { contadorRouter } from '../modules/fiscal/contador/contador.routes.js';
 import { produtosRouter } from '../modules/fiscal/produtos-fiscais/produtos.routes.js';
 import { destinatariosRouter } from '../modules/fiscal/destinatarios/destinatarios.routes.js';
 import { formasPagamentoRouter } from '../modules/fiscal/formas-pagamento/formas-pagamento.routes.js';
@@ -120,6 +121,7 @@ router.use('/eventos', eventosRouter);
 // ==========================================
 router.use('/cenarios', cenariosRouter);
 router.use('/cenarios-fiscais', cenariosRouter);
+router.use('/contador', contadorRouter);
 router.use('/regras', regrasRouter);
 router.use('/regras-tributarias', regrasRouter);
 router.use('/tabelas', tabelasRouter);

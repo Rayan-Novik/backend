@@ -4,6 +4,43 @@ import { getTenantId } from '../shared/tenantHelper.js';
 
 export const tabelasRouter = Router();
 
+// =============================================================================
+// TABELAS FISCAIS PÚBLICAS (NCM, CFOP, CEST)
+// Registros gravados com tenant_id = "GLOBAL" valem para TODAS as lojas.
+// São carregados pelo script src/scripts/importarTabelasFiscaisPublicas.js
+// (fonte: arquivos abertos de tabelasfiscais.com.br, que compila Siscomex/CONFAZ).
+// Cada loja ainda pode cadastrar o próprio código: o registro da loja tem
+// prioridade sobre o público com o mesmo código.
+// =============================================================================
+export const GLOBAL_TENANT = 'GLOBAL';
+const PUBLIC_MODELS = new Set(['fiscal_ncms', 'fiscal_cfops', 'fiscal_cests']);
+
+const tenantsVisiveis = (modelName, tenant_id) =>
+  PUBLIC_MODELS.has(modelName) ? [String(tenant_id), GLOBAL_TENANT] : [String(tenant_id)];
+
+// Junta registros da loja + públicos, ficando com o da loja quando o código repete
+const mesclarPorCodigo = (records, tenant_id) => {
+  const porCodigo = new Map();
+  for (const r of records) {
+    const atual = porCodigo.get(r.codigo);
+    if (!atual || (atual.tenant_id === GLOBAL_TENANT && r.tenant_id === String(tenant_id))) {
+      porCodigo.set(r.codigo, r);
+    }
+  }
+  return [...porCodigo.values()];
+};
+
+// Só deixa alterar/excluir registros da própria loja (nunca os públicos nem os de outra loja)
+const buscarRegistroDaLoja = async (modelName, id, tenant_id) => {
+  const record = await prisma[modelName].findUnique({ where: { id: String(id) } });
+  if (!record) return { erro: 404, mensagem: 'Registro não encontrado.' };
+  if (record.tenant_id === GLOBAL_TENANT) {
+    return { erro: 403, mensagem: 'Este código faz parte da tabela pública e não pode ser alterado. Cadastre um código próprio da loja se precisar de outra descrição.' };
+  }
+  if (record.tenant_id !== String(tenant_id)) return { erro: 404, mensagem: 'Registro não encontrado.' };
+  return { record };
+};
+
 const parseDecimal = (val) => {
   if (val === undefined || val === null || val === '') return null;
   const str = String(val).replace(',', '.').trim();
@@ -82,7 +119,7 @@ const makeCrud = (modelName) => {
       const tenant_id = getTenantId(req);
       const { q } = req.query;
 
-      const where = { tenant_id: String(tenant_id) };
+      const where = { tenant_id: { in: tenantsVisiveis(modelName, tenant_id) } };
       if (q) {
         where.OR = [
           { codigo: { contains: String(q) } },
@@ -94,7 +131,7 @@ const makeCrud = (modelName) => {
         where,
         orderBy: { codigo: 'asc' }
       });
-      res.json(records);
+      res.json(PUBLIC_MODELS.has(modelName) ? mesclarPorCodigo(records, tenant_id) : records);
     } catch (e) {
       console.error(`Erro ao listar ${modelName}:`, e);
       res.status(500).json({ error: e.message, message: e.message });
@@ -106,7 +143,7 @@ const makeCrud = (modelName) => {
     try {
       const tenant_id = getTenantId(req);
       const record = await prisma[modelName].findFirst({
-        where: { id: req.params.id, tenant_id: String(tenant_id) }
+        where: { id: req.params.id, tenant_id: { in: tenantsVisiveis(modelName, tenant_id) } }
       });
       if (!record) {
         return res.status(404).json({ error: 'Registro não encontrado.', message: 'Registro não encontrado.' });
@@ -169,6 +206,9 @@ const makeCrud = (modelName) => {
       const tenant_id = getTenantId(req);
       const data = sanitizeTabelaData(modelName, req.body);
 
+      const dono = await buscarRegistroDaLoja(modelName, req.params.id, tenant_id);
+      if (dono.erro) return res.status(dono.erro).json({ success: false, error: dono.mensagem, message: dono.mensagem });
+
       const record = await prisma[modelName].update({
         where: { id: req.params.id },
         data
@@ -183,6 +223,9 @@ const makeCrud = (modelName) => {
   // DELETE BY ID
   router.delete('/:id', async (req, res) => {
     try {
+      const dono = await buscarRegistroDaLoja(modelName, req.params.id, getTenantId(req));
+      if (dono.erro) return res.status(dono.erro).json({ success: false, error: dono.mensagem, message: dono.mensagem });
+
       await prisma[modelName].delete({ where: { id: req.params.id } });
       res.json({ success: true, message: 'Registro excluído com sucesso.' });
     } catch (e) {

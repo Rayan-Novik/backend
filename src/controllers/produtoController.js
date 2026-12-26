@@ -267,6 +267,14 @@ export const getPopularProdutos = async (req, res, next) => {
 // ============================================================================
 // 🟢 CREATE PRODUTO (ATUALIZADO COM API FISCAL)
 // ============================================================================
+// Embalagem de compra: "compra em CX com 12". Sem unidade ou fator, fica vazio.
+const embalagemCompra = (unidade, fator) => {
+    const un = String(unidade || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+    const fat = Math.round(Number(String(fator ?? '').replace(',', '.')) * 1000) / 1000;
+    if (!un || !(fat > 0)) return { unidade_compra: null, fator_compra: null };
+    return { unidade_compra: un, fator_compra: fat };
+};
+
 export const createProduto = async (req, res, next) => {
     try {
         const {
@@ -278,6 +286,7 @@ export const createProduto = async (req, res, next) => {
             
             // 🟢 INTERCEPTANDO OS CAMPOS NOVOS PARA NÃO QUEBRAR O PRISMA
             cst_csosn_padrao, aliquota_icms, aliquota_pis, aliquota_cofins, aliquota_ipi, cClassTrib, aliquota_ibs, aliquota_cbs, cst_ibs_cbs, nbs,
+            unidade_compra, fator_compra, vinculos_fornecedor,
             
             ...productData
         } = req.body;
@@ -306,6 +315,9 @@ export const createProduto = async (req, res, next) => {
             aliq_pis: aliquota_pis ? Number(aliquota_pis) : 0,
             aliq_cofins: aliquota_cofins ? Number(aliquota_cofins) : 0,
             cClassTrib: cClassTrib ? String(cClassTrib) : null,
+            cst_ibs_cbs: cst_ibs_cbs ? String(cst_ibs_cbs).replace(/\D/g, '').padStart(3, '0').slice(0, 3) : null,
+            nbs: nbs ? String(nbs).trim().slice(0, 20) : null,
+            ...embalagemCompra(unidade_compra, fator_compra),
             aliq_ibs: aliquota_ibs ? Number(aliquota_ibs) : 0,
             aliq_cbs: aliquota_cbs ? Number(aliquota_cbs) : 0,
 
@@ -497,6 +509,7 @@ export const updateProduto = async (req, res, next) => {
             
             // 🟢 INTERCEPTANDO NOVAMENTE AQUI
             cst_csosn_padrao, aliquota_icms, aliquota_pis, aliquota_cofins, aliquota_ipi, cClassTrib, aliquota_ibs, aliquota_cbs, cst_ibs_cbs, nbs,
+            unidade_compra, fator_compra, vinculos_fornecedor,
             
             ...productData
         } = req.body;
@@ -560,6 +573,9 @@ export const updateProduto = async (req, res, next) => {
             aliq_pis: aliquota_pis !== undefined ? Number(aliquota_pis) : undefined,
             aliq_cofins: aliquota_cofins !== undefined ? Number(aliquota_cofins) : undefined,
             cClassTrib: cClassTrib !== undefined ? String(cClassTrib) : undefined,
+            cst_ibs_cbs: cst_ibs_cbs !== undefined ? (cst_ibs_cbs ? String(cst_ibs_cbs).replace(/\D/g, '').padStart(3, '0').slice(0, 3) : null) : undefined,
+            nbs: nbs !== undefined ? (nbs ? String(nbs).trim().slice(0, 20) : null) : undefined,
+            ...(unidade_compra !== undefined || fator_compra !== undefined ? embalagemCompra(unidade_compra, fator_compra) : {}),
             aliq_ibs: aliquota_ibs !== undefined ? Number(aliquota_ibs) : undefined,
             aliq_cbs: aliquota_cbs !== undefined ? Number(aliquota_cbs) : undefined,
 

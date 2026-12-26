@@ -6,6 +6,14 @@ use NFePHP\NFe\Make;
 use NFePHP\NFe\Tools;
 use NFePHP\Common\Certificate;
 use NFePHP\NFe\Common\Standardize;
+use NFePHP\NFe\Complements;
+
+// Junta o XML enviado com o protocolo da SEFAZ (nfeProc / procEventoNFe / procInutNFe).
+// Devolve null se a SEFAZ não autorizou (nesse caso não existe XML de distribuição).
+function protocolar($request, $response) {
+    if (empty($request) || empty($response)) return null;
+    try { return Complements::toAuthorize($request, $response); } catch (\Throwable $e) { return null; }
+}
 
 // Lê o JSON da entrada padrão (STDIN)
 $stdin = file_get_contents("php://stdin");
@@ -414,20 +422,24 @@ try {
                 $stdIBS = new \stdClass();
                 $stdIBS->item = $item['numero_item'];
 
-                $cstIbs = !empty($item['tributacao']['ibs']['cst']) ? (string)$item['tributacao']['ibs']['cst'] : '049';
-                if ($cstIbs === 'null' || $cstIbs === 'undefined' || trim($cstIbs) === '') {
-                    $cstIbs = '049';
-                }
-                if (is_numeric($cstIbs) && strlen($cstIbs) < 3) {
+                // Reforma Tributaria: o cClassTrib oficial tem 6 digitos e os 3 primeiros SAO o CST.
+                // Assim o par CST + cClassTrib nunca sai contraditorio. Sem nada informado: 000 / 000001
+                // (tributacao integral). O antigo padrao '049' nao existe na tabela oficial de CST do IBS/CBS.
+                $rawClass = trim((string)($item['tributacao']['ibs']['cClassTrib'] ?? ''));
+                $cstIbs = preg_replace('/\D/', '', (string)($item['tributacao']['ibs']['cst'] ?? ''));
+                if ($cstIbs !== '' && strlen($cstIbs) < 3) {
                     $cstIbs = str_pad($cstIbs, 3, '0', STR_PAD_LEFT);
                 }
-                $stdIBS->CST = $cstIbs;
-
-                $rawClass = $item['tributacao']['ibs']['cClassTrib'] ?? null;
-                if (empty($rawClass) || $rawClass === 'null' || $rawClass === 'undefined' || !preg_match('/^\d{6}$/', (string)$rawClass)) {
-                    $rawClass = ($stdIBS->CST === '410') ? '410001' : '000001';
+                if (preg_match('/^\d{6}$/', $rawClass)) {
+                    $cstIbs = substr($rawClass, 0, 3);
+                } else {
+                    if ($cstIbs === '' || $cstIbs === '049') {
+                        $cstIbs = '000';
+                    }
+                    $rawClass = $cstIbs . '001';
                 }
-                $stdIBS->cClassTrib = (string)$rawClass;
+                $stdIBS->CST = $cstIbs;
+                $stdIBS->cClassTrib = $rawClass;
                 
                 $vBC = $item['tributacao']['ibs']['base'] ?? 0;
                 $pIBS = $item['tributacao']['ibs']['aliquota'] ?? 0;
@@ -436,12 +448,35 @@ try {
                 $vCBS = $item['tributacao']['cbs']['valor'] ?? 0;
                 
                 if (in_array($stdIBS->CST, ['000', '010', '011', '200', '620', '800']) && $vBC > 0 && ($pIBS > 0 || $pCBS > 0)) {
+                    // Divisao do IBS entre estado (UF) e municipio.
+                    // Usa o que veio do calculo; senao: 2026 = tudo estadual (teste 0,1%); depois, meio a meio.
+                    $ibsDados = $item['tributacao']['ibs'] ?? [];
+                    $rtcG = $item['rtc']['gIBSCBS'] ?? null; // resultado da calculadora oficial (Receita/Serpro)
+                    if (is_array($rtcG) && isset($rtcG['gIBSUF']['pIBSUF']) && isset($rtcG['gIBSMun']['pIBSMun'])) {
+                        $pUF = (float)$rtcG['gIBSUF']['pIBSUF'];
+                        $pMun = (float)$rtcG['gIBSMun']['pIBSMun'];
+                    } elseif (isset($ibsDados['aliquota_uf']) && isset($ibsDados['aliquota_mun'])) {
+                        $pUF = (float)$ibsDados['aliquota_uf'];
+                        $pMun = (float)$ibsDados['aliquota_mun'];
+                    } else {
+                        $anoEmissao = (int)date('Y', strtotime($payload['data_emissao'] ?? 'now') ?: time());
+                        if ($anoEmissao <= 2026) {
+                            $pUF = (float)$pIBS;
+                            $pMun = 0.0;
+                        } else {
+                            $pUF = round($pIBS / 2, 4);
+                            $pMun = round($pIBS - $pUF, 4);
+                        }
+                    }
+                    $vUF = ($pIBS > 0) ? round($vIBS * ($pUF / $pIBS), 2) : 0.0;
+                    $vMun = round($vIBS - $vUF, 2);
+
                     $stdIBS->vBC = $vBC;
                     $stdIBS->vIBS = $vIBS;
-                    $stdIBS->gIBSUF_pIBSUF = $pIBS / 2;
-                    $stdIBS->gIBSUF_vIBSUF = $vIBS / 2;
-                    $stdIBS->gIBSMun_pIBSMun = $pIBS / 2;
-                    $stdIBS->gIBSMun_vIBSMun = $vIBS / 2;
+                    $stdIBS->gIBSUF_pIBSUF = $pUF;
+                    $stdIBS->gIBSUF_vIBSUF = $vUF;
+                    $stdIBS->gIBSMun_pIBSMun = $pMun;
+                    $stdIBS->gIBSMun_vIBSMun = $vMun;
                     
                     $stdIBS->vCBS = $vCBS;
                     $stdIBS->gCBS_pCBS = $pCBS;
@@ -561,7 +596,8 @@ try {
                     'status' => 'success',
                     'xml_gerado' => $xml,
                     'xml_assinado' => $xmlAssinado,
-                      'xml_autorizado' => null,
+                      // XML de distribuição (NFe + protNFe), o que o contador e a lei exigem guardar
+                      'xml_autorizado' => protocolar($xmlAssinado, $resp),
                       'chave_acesso' => $nfe->getChave(), // S tem isso se autorizar
                     'sefaz_response' => $stdResp
                 ]);
@@ -584,6 +620,40 @@ try {
             ]);
             exit(1);
         }
+    }
+
+    // Consulta uma nota na SEFAZ pela chave e devolve o XML de distribuição e os eventos oficiais.
+    // Usado para completar notas antigas que foram salvas sem o protocolo.
+    if ($action === 'consultar_chave') {
+        $pfxContent = base64_decode($certificadoB64);
+        $certificate = Certificate::readPfx($pfxContent, $payload['password'] ?? '');
+        $tools = new Tools(json_encode($config), $certificate);
+        $tools->model($payload['modelo'] ?? '55');
+        try {
+            $resp = $tools->sefazConsultaChave($payload['chave_acesso']);
+            $dom = new \DOMDocument('1.0', 'UTF-8');
+            $dom->preserveWhiteSpace = false;
+            $dom->loadXML($resp);
+            $eventos = [];
+            foreach ($dom->getElementsByTagName('procEventoNFe') as $pe) {
+                $tp = $pe->getElementsByTagName('tpEvento')->item(0);
+                $eventos[] = [
+                    'tpEvento' => $tp ? $tp->nodeValue : null,
+                    'xml' => '<?xml version="1.0" encoding="UTF-8"?>' . $dom->saveXML($pe)
+                ];
+            }
+            $cStat = $dom->getElementsByTagName('cStat')->item(0);
+            echo json_encode([
+                'status' => 'success',
+                'cStat' => $cStat ? $cStat->nodeValue : null,
+                'xml_retorno' => $resp,
+                'xml_autorizado' => !empty($payload['xml_assinado']) ? protocolar($payload['xml_assinado'], $resp) : null,
+                'eventos' => $eventos
+            ]);
+        } catch (\Throwable $e) {
+            echo json_encode(['status' => 'error', 'message' => 'Erro na consulta SEFAZ: ' . $e->getMessage()]);
+        }
+        exit(0);
     }
 
     if ($action === 'evento') {
@@ -629,7 +699,10 @@ try {
             echo json_encode([
                 'status' => 'success',
                 'sefaz_response' => $stdResp,
-                'xml_retorno' => $resp
+                'xml_retorno' => $resp,
+                'xml_envio' => $tools->lastRequest,
+                // procEventoNFe / procInutNFe oficiais (evento + retorno da SEFAZ)
+                'xml_protocolado' => protocolar($tools->lastRequest, $resp)
             ]);
             exit(0);
         } catch (\Exception $e) {

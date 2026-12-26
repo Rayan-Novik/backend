@@ -3,7 +3,9 @@ import {
     createFornecedor, 
     getAllFornecedores, 
     updateFornecedor, 
-    deleteFornecedor 
+    deleteFornecedor,
+    getFornecedorById,
+    getNotasFornecedor
 } from '../controllers/fornecedorController.js';
 
 // 🟢 1. Importando a nossa segurança e a catraca
@@ -19,6 +21,8 @@ const router = express.Router();
 
 router.post('/', protect, requirePermission('ESTOQUE_MANAGE'), createFornecedor);
 router.get('/', protect, requirePermission('ESTOQUE_MANAGE'), getAllFornecedores);
+router.get('/:id/notas', protect, requirePermission('ESTOQUE_MANAGE'), getNotasFornecedor);
+router.get('/:id', protect, requirePermission('ESTOQUE_MANAGE'), getFornecedorById);
 router.put('/:id', protect, requirePermission('ESTOQUE_MANAGE'), updateFornecedor);
 router.delete('/:id', protect, requirePermission('ESTOQUE_MANAGE'), deleteFornecedor);
 

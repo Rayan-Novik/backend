@@ -1921,8 +1921,9 @@ export const dispararCargaCaixasPDV = async (req, res, next) => {
             aliquota_cofins: Number(p.aliq_cofins || 0),
             aliquota_ibs: Number(p.aliq_ibs || 0) > 0 ? Number(p.aliq_ibs) : aliqIbsPadrao,
             aliquota_cbs: Number(p.aliq_cbs || 0) > 0 ? Number(p.aliq_cbs) : aliqCbsPadrao,
-            cst_ibs_cbs: cstIbsCbsPadrao,
-            cclass_trib: p.cClassTrib || cClassTribPadrao,
+            // CST coerente com o cClassTrib do produto (3 primeiros dígitos); sem classificação, usa o padrão da loja
+            cst_ibs_cbs: (/^\d{6}$/.test(String(p.cClassTrib || '').trim()) ? String(p.cClassTrib).trim().slice(0, 3) : null) || p.cst_ibs_cbs || cstIbsCbsPadrao,
+            cclass_trib: (/^\d{6}$/.test(String(p.cClassTrib || '').trim()) ? String(p.cClassTrib).trim() : null) || cClassTribPadrao,
             composicoes: [
                 ...(p.grupos_complemento || []).map(g => ({
                     id_grupo: g.id_grupo,

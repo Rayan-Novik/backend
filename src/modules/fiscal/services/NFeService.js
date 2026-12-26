@@ -4,6 +4,7 @@ import { NFePhpAdapter } from '../adapters/NFePhpAdapter.js';
 import { getTrueDate } from '../shared/time-sync.js';
 import { decrypt } from '../shared/encryption.js';
 import { resolveFiscalProduct } from './ProductSyncService.js';
+import { resolverCfop } from '../cenarios-fiscais/cfopPorDestino.js';
 import { fiscalEvents } from '../shared/events.js';
 import rtcService from '../rtc/rtcService.js';
 import rtcMapper from '../rtc/rtcMapper.js';
@@ -133,9 +134,9 @@ export class NFeService {
                 cofins_base: 0,
                 cofins_aliquota: 0,
                 cofins_valor: 0,
-                ibs_cst: '049',
+                ibs_cst: '000', // CST oficial de tributação integral ('049' não existe)
                 cClassTrib: '000001',
-                cbs_cst: '049'
+                cbs_cst: '000'
               }
             });
             novosItens.push(itemCriado);
@@ -322,7 +323,7 @@ export class NFeService {
       data: {
         xml_gerado: resPHP.xml_gerado || null,
         xml_assinado: resPHP.xml_assinado || null,
-        xml_autorizado: finalStatus === 'AUTORIZADA' ? resPHP.xml_assinado : null,
+        xml_autorizado: finalStatus === 'AUTORIZADA' ? (resPHP.xml_autorizado || resPHP.xml_assinado) : null, // nfeProc quando a SEFAZ devolve o protocolo
         chave_acesso: chaveFinal,
         protocolo_autorizacao: protocolo,
         codigo_status_sefaz: statusSefaz ? String(statusSefaz) : null,
@@ -531,6 +532,11 @@ export class NFeService {
       const ncmValido = (!produto.ncm || produto.ncm === '00000000') ? '21069090' : produto.ncm;
       produto.ncm = ncmValido;
 
+      // CFOP conforme o destino (mesmo estado / outro estado / exterior).
+      // Contribuinte = cliente com Inscrição Estadual (mesmo critério do indIEDest no XML)
+      const contribCfop = String(destinatario?.ie || "").replace(/\D/g, "") ? "CONTRIBUINTE" : "NAO_CONTRIBUINTE";
+      const cfopDestino = resolverCfop({ cenario, ufOrigem, ufDestino, tipoCliente: contribCfop, modelo: cenario.modelo });
+
       const calcResult = await calcularImpostosItem({
         tenant_id: tenantStr,
         produto_id: produto.id,
@@ -539,7 +545,7 @@ export class NFeService {
         uf_destino: ufDestino,
         tipo_cliente: tipoCliente,
         finalidade: cenario.finalidade,
-        cfop: cenario.cfop_padrao,
+        cfop: cfopDestino.cfop,
         ncm: ncmValido,
         quantidade: it.valor_total_complementar ? 1 : Number(it.quantidade),
         valor_produto: Number(it.valor_total_complementar || it.valor_unitario),
@@ -569,7 +575,9 @@ export class NFeService {
         valor_frete: Number(it.valor_frete || 0),
         valor_desconto: Number(it.valor_desconto || 0),
         tributacao: calcResult.tributacao,
-        cfop: calcResult.cfop
+        // Revê o CFOP depois do cálculo: produto com ST já retida (CST 60 / CSOSN 500) usa 5405 / 6404
+        cfop: resolverCfop({ cenario, ufOrigem, ufDestino, tipoCliente: contribCfop, modelo: cenario.modelo,
+          cstIcms: calcResult.tributacao?.icms?.cst_csosn }).cfop
       });
     }
 
@@ -748,7 +756,7 @@ export class NFeService {
       data: {
         xml_gerado: resPHP.xml_gerado || null,
         xml_assinado: resPHP.xml_assinado || null,
-        xml_autorizado: finalStatus === 'AUTORIZADA' ? resPHP.xml_assinado : null,
+        xml_autorizado: finalStatus === 'AUTORIZADA' ? (resPHP.xml_autorizado || resPHP.xml_assinado) : null, // nfeProc quando a SEFAZ devolve o protocolo
         status: finalStatus,
         codigo_status_sefaz: statusSefaz ? String(statusSefaz) : null,
         motivo_status_sefaz: motivoSefaz,

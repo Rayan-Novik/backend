@@ -80,7 +80,9 @@ export class NFeEventosService {
           codigo_status_sefaz: cStatEvento ? String(cStatEvento) : null,
           motivo_status_sefaz: String(xMotivoEvento),
           protocolo_sefaz: protocoloEvento,
-          payload_xml_retorno: JSON.stringify(resPHP.sefaz_response),
+          payload_xml_envio: resPHP.xml_envio || null,
+          // procEventoNFe oficial (evento + protocolo); se não houver, o XML de retorno da SEFAZ
+          payload_xml_retorno: resPHP.xml_protocolado || resPHP.xml_retorno || JSON.stringify(resPHP.sefaz_response),
         }
       });
 

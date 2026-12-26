@@ -1,5 +1,43 @@
 import prisma from '../../../config/prisma.js';
 
+// =============================================================================
+// Reforma Tributária (IBS/CBS) — regras de coerência
+// - O cClassTrib oficial tem 6 dígitos e os 3 primeiros SÃO o CST
+//   (ex.: 000001 → CST 000, 200003 → CST 200, 410001 → CST 410).
+//   Assim o par CST + cClassTrib nunca sai contraditório na nota.
+// - Sem classificação: tributação integral (000 / 000001), nunca "imune" (410).
+// - Ano de teste 2026: CBS 0,9% e IBS 0,1% (todo estadual), como já usado no PDV.
+// =============================================================================
+const CCLASS_VALIDO = /^\d{6}$/;
+const limparCClass = (v) => {
+  const s = String(v ?? '').trim();
+  return CCLASS_VALIDO.test(s) ? s : null;
+};
+const limparCst = (v) => {
+  const s = String(v ?? '').replace(/\D/g, '');
+  return s ? s.padStart(3, '0').slice(0, 3) : null;
+};
+export function resolverClassificacaoIbsCbs(produto = {}, regra = {}) {
+  // 1º o cClassTrib (do produto, depois da regra): o CST sai dele
+  const cClassTrib = limparCClass(produto.cClassTrib) || limparCClass(regra.cClassTrib);
+  if (cClassTrib) return { cst: cClassTrib.slice(0, 3), cClassTrib };
+  // 2º só o CST (do produto, depois da regra): usa a classificação "001" daquele CST
+  const cst = limparCst(produto.cst_ibs_cbs) || limparCst(regra.cst) || '000';
+  return { cst, cClassTrib: `${cst}001` };
+}
+// Divide a alíquota total do IBS entre estado (UF) e município.
+// 2026: o IBS de teste (0,1%) é todo estadual. Depois, sem dado específico, divide meio a meio
+// (2027–2028: 0,05% + 0,05%). Quando a regra trouxer as duas alíquotas, elas são usadas.
+export function dividirIbs(aliquotaIbs, dataRef = new Date(), aliquotaUf = null, aliquotaMun = null) {
+  if (aliquotaUf !== null && aliquotaUf !== undefined && aliquotaMun !== null && aliquotaMun !== undefined) {
+    return { uf: Number(aliquotaUf), mun: Number(aliquotaMun) };
+  }
+  const total = Number(aliquotaIbs || 0);
+  if (new Date(dataRef).getFullYear() <= 2026) return { uf: total, mun: 0 };
+  const uf = Math.round((total / 2) * 10000) / 10000;
+  return { uf, mun: Math.round((total - uf) * 10000) / 10000 };
+}
+
 function calcularEspecificidade(regra, modelName) {
   let score = 0;
 
@@ -227,12 +265,17 @@ export async function calcularImpostosItem(params) {
     };
   }
   if (!resIbsCbs.regra) {
+    // Sem regra cadastrada: usa a classificação do produto (ou tributação integral 000001).
+    // Antes caía em 410/410001 (imune), o que é errado para mercadoria comum.
+    const { cst: cstFb, cClassTrib: classFb } = resolverClassificacaoIbsCbs(produto);
+    const tributacaoIntegral = cstFb === '000';
+    const ano2026 = dataAtual.getFullYear() === 2026;
     resIbsCbs.regra = {
       nome_regra: 'Fallback Automático IBS/CBS',
-      cst: produto.cClassTrib?.startsWith('000') ? '000' : '410',
-      cClassTrib: produto.cClassTrib || '410001',
-      aliquota_ibs: Number(produto.aliquota_ibs || 0),
-      aliquota_cbs: Number(produto.aliquota_cbs || 0)
+      cst: cstFb,
+      cClassTrib: classFb,
+      aliquota_ibs: Number(produto.aliquota_ibs || 0) || (tributacaoIntegral && ano2026 ? 0.1 : 0),
+      aliquota_cbs: Number(produto.aliquota_cbs || 0) || (tributacaoIntegral && ano2026 ? 0.9 : 0)
     };
   }
 
@@ -341,10 +384,12 @@ export async function calcularImpostosItem(params) {
     ibs.parametros_pesquisados = undefined;
     cbs.parametros_pesquisados = undefined;
 
-    ibs.cst = regraIbsCbs.cst;
-    cbs.cst = regraIbsCbs.cst;
-    ibs.cClassTrib = regraIbsCbs.cClassTrib;
-    cbs.cClassTrib = regraIbsCbs.cClassTrib;
+    // CST sempre coerente com o cClassTrib (os 3 primeiros dígitos)
+    const classif = resolverClassificacaoIbsCbs(produto, regraIbsCbs);
+    ibs.cst = classif.cst;
+    cbs.cst = classif.cst;
+    ibs.cClassTrib = classif.cClassTrib;
+    cbs.cClassTrib = classif.cClassTrib;
     ibs.regra_aplicada = regraIbsCbs.nome_regra;
     cbs.regra_aplicada = regraIbsCbs.nome_regra;
     ibs.origem_regra = resIbsCbs.generica ? 'Regra Genérica' : 'Regra Específica';
@@ -356,6 +401,13 @@ export async function calcularImpostosItem(params) {
     cbs.aliquota = Number(regraIbsCbs.aliquota_cbs);
     ibs.valor = round2(ibs.base * (ibs.aliquota / 100.0));
     cbs.valor = round2(cbs.base * (cbs.aliquota / 100.0));
+
+    // Parte estadual e municipal do IBS (a nota informa as duas separadas)
+    const divisao = dividirIbs(ibs.aliquota, dataAtual, regraIbsCbs.aliquota_ibs_uf, regraIbsCbs.aliquota_ibs_mun);
+    ibs.aliquota_uf = divisao.uf;
+    ibs.aliquota_mun = divisao.mun;
+    ibs.valor_uf = round2(ibs.base * (divisao.uf / 100.0));
+    ibs.valor_mun = round2(ibs.valor - ibs.valor_uf);
 
     impostosCalculados += ibs.valor + cbs.valor;
   }
