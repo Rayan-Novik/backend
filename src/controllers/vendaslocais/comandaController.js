@@ -1,9 +1,9 @@
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../config/prisma.js';
 import { registrarEntradaFinanceira, gerarRecebivelDePedido } from '../../services/financialService.js';
 import { obterIdUsuarioReal, processarEmissaoFiscalVendaPDV } from './pdvController.js'; 
 import { enqueuePrintJobs, isPrintAgentOnline } from '../../services/printQueueService.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 // 🟢 1. LISTAR COMANDAS ABERTAS
 export const listarComandas = async (req, res, next) => {

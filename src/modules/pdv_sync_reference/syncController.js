@@ -1,7 +1,7 @@
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../config/prisma.js';
 import jwt from 'jsonwebtoken';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 const SYNC_JWT_SECRET = process.env.JWT_SECRET || 'pdv_offline_secret_key_2026';
 
 // ==============================================================================
@@ -67,9 +67,10 @@ export const ativarCaixa = async (req, res) => {
                 numero_caixa: caixa.numero_caixa,
                 nome: caixa.nome,
                 serie_nfce: caixa.serie ? caixa.serie.serie : 1,
+                fiscal: caixa.fiscal !== false,
                 estabelecimento: {
-                    cnpj: caixa.estabelecimento.cnpj,
-                    nome: caixa.estabelecimento.nome,
+                    cnpj: caixa.estabelecimento?.cnpj || null,
+                    nome: caixa.estabelecimento?.nome || null,
                     crt: 'SIMPLES_NACIONAL'
                 }
             }

@@ -1,8 +1,8 @@
 import axios from 'axios';
 import crypto from 'node:crypto'; 
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../config/prisma.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 // 🟢 CHAVES DO MERCADO PAGO (Coloque no seu arquivo .env)
 // MP_ACCESS_TOKEN_SAAS = Seu Access Token de Produção

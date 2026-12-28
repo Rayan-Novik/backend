@@ -1,7 +1,7 @@
 import AvaliacaoModel from '../models/avaliacaoModel.js';
-import { PrismaClient } from '@prisma/client'; // 📦 Importamos o Prisma só para descobrir o ID real
+import sharedPrisma from '../config/prisma.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 export const getProductReviews = async (req, res, next) => {
     try {

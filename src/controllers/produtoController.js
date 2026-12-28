@@ -5,8 +5,8 @@ import slugify from 'slugify';
 import Categoria from '../models/categoriaModel.js';
 import axios from 'axios';
 
-import { PrismaClient } from '@prisma/client';
-const prisma = new PrismaClient();
+import sharedPrisma from '../config/prisma.js';
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 // ============================================================================
 // 🔧 SINCRONIZAÇÃO NATIVA COM O MOTOR FISCAL INTEGRADO

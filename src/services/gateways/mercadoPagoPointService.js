@@ -1,10 +1,10 @@
 import crypto from 'crypto';
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../config/prisma.js';
 import ConfiguracaoModel from '../../models/configuracaoModel.js';
 import { registrarEntradaFinanceira } from '../financialService.js';
 import { renovarTokenMercadoPago } from '../../controllers/webhooks/oauthWebhooks.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 const MP_API_BASE = 'https://api.mercadopago.com';
 let tabelaGarantida = false;
 

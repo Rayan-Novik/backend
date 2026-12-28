@@ -1,9 +1,9 @@
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../config/prisma.js';
 import crypto from 'crypto';
 import { dispatchWebhook } from '../services/webhookService.js';
 import { assertSafeOutboundTarget } from '../utils/ssrfGuard.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 const MERCADOLIVRE_KEYS = ['MERCADO_LIVRE_APP_ID', 'MERCADO_LIVRE_SECRET_KEY', 'MERCADO_LIVRE_ACCESS_TOKEN', 'MERCADO_LIVRE_REFRESH_TOKEN'];
 const TIKTOK_KEYS = ['TIKTOK_APP_KEY', 'TIKTOK_APP_SECRET', 'TIKTOK_SHOP_ID'];

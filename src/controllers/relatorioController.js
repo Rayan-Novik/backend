@@ -1,7 +1,7 @@
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../config/prisma.js';
 import { format } from 'date-fns';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 const getDateRange = (startDate, endDate) => {
     const start = startDate ? new Date(startDate) : new Date(0);

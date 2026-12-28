@@ -3,14 +3,14 @@ import pino from 'pino';
 import QRCode from 'qrcode';
 import fs from 'fs';
 import path from 'path';
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../config/prisma.js';
 
 // 🟢 IMPORTAÇÃO DO MODELO DE CONFIGURAÇÕES E DA IA
 import ConfiguracaoModel from '../../models/configuracaoModel.js';
 import { processAudioWithGroq } from '../ai/groqService.js';
 import { handleAIAttendance } from '../ai/agentFlow.js'; // 🟢 Importa o novo Orquestrador
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 const sessions = {};
 const SESSIONS_DIR = path.resolve(process.cwd(), 'whatsapp_sessions');
 

@@ -1,8 +1,9 @@
-import { PrismaClient } from '@prisma/client';
+import { Prisma } from '@prisma/client';
+import sharedPrisma from '../config/prisma.js';
 import { encrypt, decrypt } from '../services/cryptoService.js';
 import { geocodeAddress } from '../services/geocodingService.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 const toFloat = (val) => parseFloat(val) || 0;
 
 export default {
@@ -472,6 +473,79 @@ export default {
             ORDER BY mes ASC
         `;
         return result;
+    },
+
+
+    // Lista paginada para a tela de Pedidos do painel.
+    // Mesmas regras de filtro e ordem que a tela usava no navegador, agora feitas no banco.
+    async findPaginado({ pagina = 1, limite = 10, aba = 'all', pagamento = [], logistica = [], busca = '' }, id_tenant) {
+        const sql = Prisma.sql;
+        const origem = sql`(CASE WHEN LOWER(p.canal_venda) = 'ifood' THEN 'ifood' WHEN LOWER(p.canal_venda) IN ('pdv', 'balcao', 'caixa') THEN 'pdv' ELSE 'ecommerce' END)`;
+        const offline = sql`(UPPER(COALESCE(p.metodo_pagamento, '')) LIKE '%OFFLINE%')`;
+        const offlinePendente = sql`(${offline} AND p.status_pagamento = 'PENDENTE')`;
+        const acionavel = sql`(${origem} = 'ifood' OR p.status_pagamento = 'PAGO' OR ${offline})`;
+        const retirada = sql`(p.id_endereco_entrega IS NULL OR p.metodo_envio IN ('Retirada na Loja', 'Consumo no Local'))`;
+        const finalizado = sql`(COALESCE(p.status_entrega, '') IN ('Entregue', 'Enviado'))`;
+
+        const condicoes = [sql`p.id_tenant = ${Number(id_tenant)}`];
+        if (aba && aba !== 'all') condicoes.push(sql`${origem} = ${String(aba)}`);
+
+        const regrasPagamento = {
+            PAGO: sql`p.status_pagamento = 'PAGO'`,
+            PENDENTE: sql`(p.status_pagamento = 'PENDENTE' AND NOT ${offline})`,
+            'NA ENTREGA': offlinePendente,
+            REJEITADO: sql`p.status_pagamento = 'REJEITADO'`,
+            CANCELADO: sql`p.status_pagamento = 'CANCELADO'`
+        };
+        const regrasLogistica = {
+            ENTREGUE: finalizado,
+            'A ENVIAR': sql`(${acionavel} AND NOT ${finalizado} AND NOT ${retirada})`,
+            RETIRADA: retirada
+        };
+        const pag = pagamento.map((x) => regrasPagamento[x]).filter(Boolean);
+        const log = logistica.map((x) => regrasLogistica[x]).filter(Boolean);
+        if (pag.length) condicoes.push(sql`(${Prisma.join(pag, ' OR ')})`);
+        if (log.length) condicoes.push(sql`(${Prisma.join(log, ' OR ')})`);
+
+        const termo = String(busca || '').trim();
+        if (termo) {
+            const like = `%${termo}%`;
+            condicoes.push(sql`(u.nome_completo LIKE ${like} OR p.nome_cliente_comanda LIKE ${like} OR CAST(p.id_pedido AS CHAR) LIKE ${like})`);
+        }
+
+        const where = Prisma.join(condicoes, ' AND ');
+        const tamanho = Math.min(Math.max(Number(limite) || 10, 1), 100);
+        const paginaAtual = Math.max(Number(pagina) || 1, 1);
+
+        const [resumo] = await prisma.$queryRaw`
+            SELECT COUNT(*) AS total,
+                   COALESCE(SUM(p.preco_total), 0) AS valor,
+                   COALESCE(SUM(p.status_pagamento = 'PENDENTE'), 0) AS pendentes
+            FROM pedidos p LEFT JOIN usuarios u ON u.id_usuario = p.id_usuario
+            WHERE ${where}`;
+
+        const ids = await prisma.$queryRaw`
+            SELECT p.id_pedido FROM pedidos p LEFT JOIN usuarios u ON u.id_usuario = p.id_usuario
+            WHERE ${where}
+            ORDER BY (${acionavel} AND NOT ${finalizado}) DESC, p.data_pedido DESC, p.id_pedido DESC
+            LIMIT ${tamanho} OFFSET ${(paginaAtual - 1) * tamanho}`;
+
+        const lista = ids.length ? await prisma.pedidos.findMany({
+            where: { id_pedido: { in: ids.map((r) => Number(r.id_pedido)) }, id_tenant: Number(id_tenant) },
+            include: { usuarios: { select: { nome_completo: true } } }
+        }) : [];
+        const ordem = new Map(ids.map((r, i) => [Number(r.id_pedido), i]));
+        lista.sort((a, b) => ordem.get(a.id_pedido) - ordem.get(b.id_pedido));
+
+        const total = Number(resumo?.total || 0);
+        return {
+            pedidos: lista,
+            total,
+            pagina: paginaAtual,
+            paginas: Math.max(Math.ceil(total / tamanho), 1),
+            valorTotal: Number(resumo?.valor || 0),
+            pendentes: Number(resumo?.pendentes || 0)
+        };
     },
 
     async findMany(options, id_tenant) {

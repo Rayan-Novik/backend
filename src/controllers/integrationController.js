@@ -1,10 +1,10 @@
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../config/prisma.js';
 import sql from 'mssql';
 import { syncExternalProducts } from '../services/legacySyncService.js';
 import { initCron } from '../services/cronManager.js';
 import { encrypt, decrypt } from '../utils/crypto.js'; 
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 export const getConfig = async (req, res) => {
     try {

@@ -1,6 +1,6 @@
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../config/prisma.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 // 🟢 LISTAR todas as respostas rápidas do Tenant (COM AUTO-CRIAÇÃO DE MODELOS)
 export const getRespostasRapidas = async (req, res) => {

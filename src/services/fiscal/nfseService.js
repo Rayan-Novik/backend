@@ -1,11 +1,11 @@
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../config/prisma.js';
 import { decrypt } from '../../../services/cryptoService.js';
 import axios from 'axios';
 import https from 'https';
 import forge from 'node-forge';
 import { SignedXml } from 'xml-crypto';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 // Função para extrair chaves do PFX (Reaproveitada)
 const extrairChavesDoCertificado = (pfxBase64, senha) => {

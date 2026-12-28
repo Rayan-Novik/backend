@@ -1,8 +1,8 @@
 import ConfiguracaoModel from '../models/configuracaoModel.js';
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../config/prisma.js';
 import { getWhatsAppStatus } from '../services/whatsapp/connection.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 // ✅ Recupera as configurações de aparência para o PAINEL ADMIN
 export const getAppearanceSettings = async (req, res, next) => {

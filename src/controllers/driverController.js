@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../config/prisma.js';
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 import generateToken from '../utils/generateToken.js';
@@ -6,7 +6,7 @@ import ConfiguracaoModel from '../models/configuracaoModel.js';
 import { decrypt } from '../services/cryptoService.js';
 import { isPedidoParaEntrega } from './pedidoController.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 // Fórmula de Haversine para cálculo de distância em KM
 function calculateDistanceKm(lat1, lon1, lat2, lon2) {

@@ -1,8 +1,8 @@
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../config/prisma.js';
 import { processarPagamento } from './paymentFactory.js';
 import { registrarEntradaFinanceira, gerarRecebivelDePedido } from './financialService.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 // Esta é a função que a IA está tentando chamar e que estava faltando
 export const processarVendaService = async (dadosVenda, usuarioLogado) => {

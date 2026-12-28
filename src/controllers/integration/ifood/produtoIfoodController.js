@@ -1,9 +1,9 @@
 import Produto from '../../../models/produtoModel.js';
 import * as ifoodService from '../../../services/integration/ifoodService.js';
 import axios from 'axios';
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../../config/prisma.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 const { IFOOD_API_URL } = ifoodService;
 
 export const syncProdutoToIfood = async (req, res, next) => {

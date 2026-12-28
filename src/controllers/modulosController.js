@@ -1,5 +1,5 @@
-import { PrismaClient } from '@prisma/client';
-const prisma = new PrismaClient();
+import sharedPrisma from '../config/prisma.js';
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 // GET: Retorna todos os módulos configurados para a loja (tenant) atual
 export const getModulos = async (req, res) => {

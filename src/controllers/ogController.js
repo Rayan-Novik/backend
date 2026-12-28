@@ -1,7 +1,7 @@
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../config/prisma.js';
 import ConfiguracaoModel from '../models/configuracaoModel.js'; // Certifique-se de importar o model!
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 export const renderOgTags = async (req, res) => {
     try {

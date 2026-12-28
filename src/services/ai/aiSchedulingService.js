@@ -1,12 +1,12 @@
 import Groq from "groq-sdk";
 import axios from "axios";
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../config/prisma.js';
 import { sendCRMMessage } from '../whatsapp/sender.js';
 // 🟢 IMPORTAÇÃO ATUALIZADA: Puxamos o gerador de PIX
 import { confirmarAgendamentoViaIA, gerarPixViaIA } from '../whatsapp/whatsappPaymentService.js';
 import { buildAgendamentoPrompt } from './promptService.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 const delay = (ms) => new Promise(res => setTimeout(res, ms));
 
 const getAIConfigData = async (id_tenant) => {

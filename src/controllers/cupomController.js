@@ -1,8 +1,8 @@
 import Cupom from '../models/cupomModel.js';
 import { calcularDesconto } from '../services/discountService.js';
-import { PrismaClient } from '@prisma/client'; 
+import sharedPrisma from '../config/prisma.js';
 
-const prisma = new PrismaClient(); 
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 export const createCupom = async (req, res, next) => {
     try {

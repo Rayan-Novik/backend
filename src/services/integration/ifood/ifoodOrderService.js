@@ -6,11 +6,11 @@
 //  - status mudado por outro sistema (Gestor de Pedidos) atualiza o nosso;
 //  - Plataforma de negociação (HSD/HSS) registrada para a loja responder.
 // =====================================================================
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../../config/prisma.js';
 import { ifoodApi, erroIfood } from '../ifoodService.js';
 import { syncEstoqueIfoodAutomated } from '../../../controllers/integration/ifood/produtoIfoodController.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 // Status do iFood → status_entrega usado no resto do sistema
 const STATUS_ENTREGA = {

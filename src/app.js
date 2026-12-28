@@ -26,10 +26,10 @@ import { connectWhatsApp, restoreWhatsAppSessions } from './services/whatsapp/co
 // --- IMPORTANDO O SERVIÇO DE CRON ---
 import { initMPRefreshCron, initIfoodPollingCron } from './services/cronManager.js'; // 🟢 CRON DO IFOOD ADICIONADO AQUI
 
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from './config/prisma.js';
 import { obterCargaSyncCaixa, processarEmissaoFiscalVendaPDV } from './controllers/vendaslocais/pdvController.js';
 import { verifyPrintAgentToken, pollPendingPrintJobs, ackPrintJob } from './services/printQueueService.js';
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 dotenv.config();
 

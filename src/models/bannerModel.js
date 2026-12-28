@@ -1,5 +1,5 @@
-import { PrismaClient } from '@prisma/client';
-const prisma = new PrismaClient();
+import sharedPrisma from '../config/prisma.js';
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 const BannerModel = {
     findAll: async (id_tenant) => prisma.banners_laterais.findMany({ 

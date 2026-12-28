@@ -1,7 +1,7 @@
 import axios from 'axios';
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../../config/prisma.js';
 import whazingDbService from './whazingDbService.js';
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 class WhazingCrmService {
 

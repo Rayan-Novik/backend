@@ -1,10 +1,10 @@
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../config/prisma.js';
 import PedidoModel from '../../models/pedidoModel.js';
 import UsuarioModel from '../../models/usuarioModel.js';
 import { registrarEntradaFinanceira } from '../../services/financialService.js';
 import { notificarPagamentoAprovado } from './webhookHelper.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 export const processarAsaas = async (req, res) => {
     try {

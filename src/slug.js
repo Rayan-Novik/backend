@@ -1,9 +1,9 @@
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from './config/prisma.js';
 import * as slugifyModule from 'slugify'; // 🟢 Importação robusta
 const slugify = slugifyModule.default || slugifyModule;
 import 'dotenv/config';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 const inicializarSlugs = async () => {
     console.log("🔍 Verificando produtos sem slug...");

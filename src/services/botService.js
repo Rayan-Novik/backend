@@ -1,9 +1,9 @@
 import cron from 'node-cron';
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../config/prisma.js';
 import { sendAbandonedCartEmail, sendPendingPaymentEmail } from './emailService.js'; 
 import { connectWhatsApp } from './whatsapp/connection.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 export const handleAbandonedCarts = async (id_tenant = null) => {
     console.log(`🤖 Bot: Verificando carrinhos abandonados${id_tenant ? ` (Loja ${id_tenant})` : ''}...`);

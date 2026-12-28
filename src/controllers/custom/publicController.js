@@ -1,7 +1,7 @@
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../config/prisma.js';
 import ConfiguracaoModel from '../../models/configuracaoModel.js';
 
-const prisma = new PrismaClient(); // 🟢 Faltava declarar isso aqui!
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 export const getProfissionaisPublicos = async (req, res) => {
     try {

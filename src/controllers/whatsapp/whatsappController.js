@@ -2,8 +2,8 @@ import { getWhatsAppStatus, logoutWhatsApp, connectWhatsApp, getSession } from '
 import { sendWhatsAppMessage } from '../../services/whatsapp/sender.js';
 import fs from 'fs';
 import path from 'path';
-import { PrismaClient } from '@prisma/client';
-const prisma = new PrismaClient();
+import sharedPrisma from '../../config/prisma.js';
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 export const getAiConfig = async (req, res) => {
     try {

@@ -1,13 +1,13 @@
 import pg from 'pg';
 import dotenv from 'dotenv';
 import bcrypt from 'bcryptjs';
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../../config/prisma.js';
 import jwt from 'jsonwebtoken'; // 🟢 ADICIONADO IMPORT DO JWT
 
 dotenv.config();
 
 // 🟢 Instancia o Prisma para buscar as configurações com segurança
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 // 🟢 Cria a conexão com o banco do Whazing/Whaticket
 const pool = new pg.Pool({

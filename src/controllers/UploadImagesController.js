@@ -2,10 +2,10 @@ import axios from 'axios';
 import FormData from 'form-data';
 import { v2 as cloudinary } from 'cloudinary';
 import ConfiguracaoModel from '../models/configuracaoModel.js';
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../config/prisma.js';
 import sharp from 'sharp'; // 📦 Importação do Sharp
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 // 🔑 Sua chave padrão do ImgBB (Fallback)
 const DEFAULT_IMGBB_API_KEY = process.env.DEFAULT_IMGBB_API_KEY;

@@ -1,9 +1,9 @@
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../config/prisma.js';
 import { decrypt } from '../../../services/cryptoService.js';
 import axios from 'axios';
 import https from 'https';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 export const processarNFAe = async (pedido, config, id_tenant) => {
     if (!config.certificado_base64 || !config.senha_certificado) throw new Error("Certificado Digital não configurado.");

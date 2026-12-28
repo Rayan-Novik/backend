@@ -1,7 +1,7 @@
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../config/prisma.js';
 import axios from 'axios';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 // === ROTAS DO ADMIN (Usam o req.tenantId do Token) ===
 

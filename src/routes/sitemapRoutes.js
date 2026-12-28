@@ -1,7 +1,7 @@
 import express from 'express';
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../config/prisma.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 const router = express.Router();
 
 // Como vamos chamar isso de fora, a rota interna é só '/'

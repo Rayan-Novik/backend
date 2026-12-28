@@ -1,7 +1,7 @@
 import financeiroService from '../services/financialService.js';
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../config/prisma.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 export const getDashboardFinanceiro = async (req, res) => {
     try {

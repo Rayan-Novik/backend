@@ -1,12 +1,12 @@
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../config/prisma.js';
 import { decrypt, encrypt } from '../../services/cryptoService.js';
 import { registrarEntradaFinanceira, gerarRecebivelDePedido } from '../../services/financialService.js';
 import { NFeService } from '../../modules/fiscal/services/NFeService.js';
 import { enqueuePrintJobs, isPrintAgentOnline } from '../../services/printQueueService.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 // ============================================================================
 // 🟢 MÁGICA: INTERCEPTADOR DO "DONO DA LOJA"
@@ -626,7 +626,13 @@ export const registrarVendaPDV = async (req, res, next) => {
         let notaEmitida = null;
         let fiscalError = null;
 
-        if (emitir_fiscal !== false) {
+        let emitirFiscalFinal = emitir_fiscal !== false;
+        if (emitirFiscalFinal && caixa_id) {
+            const cxVenda = await prisma.pdv_caixas.findFirst({ where: { id: String(caixa_id), tenant_id: String(id_tenant) }, select: { fiscal: true } });
+            if (cxVenda && cxVenda.fiscal === false) emitirFiscalFinal = false; // caixa não fiscal
+        }
+
+        if (emitirFiscalFinal) {
             try {
                 notaEmitida = await processarEmissaoFiscalVendaPDV({
                     id_tenant,
@@ -660,7 +666,7 @@ export const registrarVendaPDV = async (req, res, next) => {
             nota_fiscal: notaEmitida,
             fiscal: notaEmitida,
             fiscal_error: fiscalError,
-            modo_fiscal: emitir_fiscal !== false
+            modo_fiscal: emitirFiscalFinal
         });
     } catch (error) {
         res.status(400).json({ message: "Erro ao processar venda.", details: error.message });
@@ -703,6 +709,9 @@ export const processarEmissaoFiscalVendaPDV = async ({
             where: { id: String(caixa_id), tenant_id: tenantStr },
             include: { serie: true }
         });
+        if (cx && cx.fiscal === false) {
+            throw new Error('Este caixa é NÃO FISCAL: a venda foi registrada sem nota fiscal.');
+        }
         if (cx) {
             const numCaixa = cx.numero_caixa || 1;
             serieAlvo = isWeb ? (50 + numCaixa) : (serie_numero ? Number(serie_numero) : numCaixa);
@@ -1511,7 +1520,7 @@ export const listarCaixasPDV = async (req, res, next) => {
                 });
                 c.token_conexao = tokenGerado;
             }
-            if (estab) {
+            if (estab && c.fiscal !== false) {
                 await garantirSeriesCaixa(tenantStr, estab.id, c.numero_caixa);
             }
         }
@@ -1523,7 +1532,7 @@ export const listarCaixasPDV = async (req, res, next) => {
             let serieExe = null;
             let serieWeb = null;
 
-            if (estab) {
+            if (estab && c.fiscal !== false) {
                 serieExe = await prisma.fiscal_series.findFirst({
                     where: { estabelecimento_id: estab.id, modelo: '65', serie: serieExeNum },
                     include: { numeracoes: true }
@@ -1540,6 +1549,7 @@ export const listarCaixasPDV = async (req, res, next) => {
                 id: c.id,
                 nome: c.nome,
                 numero_caixa: c.numero_caixa,
+                fiscal: c.fiscal !== false,
                 ativo: c.ativo,
                 estabelecimento_id: c.estabelecimento_id,
                 serie_id: c.serie_id,
@@ -1565,6 +1575,7 @@ export const listarCaixasPDV = async (req, res, next) => {
 
         res.json({
             caixas: formatados,
+            tem_config_fiscal: Boolean(estab),
             total_caixas: formatados.length,
             limite_caixas: limiteCaixas,
             pode_adicionar: formatados.length < limiteCaixas
@@ -1579,6 +1590,7 @@ export const criarCaixaPDV = async (req, res, next) => {
         const id_tenant = req.tenantId;
         const tenantStr = String(id_tenant);
         const { nome, numero_caixa, serie_numero, ultimo_numero = 0 } = req.body;
+        const ehFiscal = req.body.fiscal !== false && req.body.fiscal !== 'false';
 
         // 1. Validação de Limite de Caixas no Plano SaaS
         const tenant = await prisma.tenants.findUnique({
@@ -1602,19 +1614,44 @@ export const criarCaixaPDV = async (req, res, next) => {
             where: { tenant_id: tenantStr }
         });
 
-        if (!estab) {
-            return res.status(400).json({ message: "Nenhum estabelecimento fiscal cadastrado para vincular o caixa." });
+        if (ehFiscal && !estab) {
+            return res.status(400).json({ message: "Para um caixa FISCAL (com NFC-e) a loja precisa da Configuração Fiscal (empresa e certificado). Se você só quer vender sem nota, cadastre um caixa NÃO FISCAL." });
         }
 
         // Determina número do caixa
         const numCaixa = Number(numero_caixa) || (totalCaixasAtuais + 1);
         const nomeCaixa = nome ? String(nome).trim() : `Caixa ${String(numCaixa).padStart(2, '0')}`;
 
+        const mesmoNome = await prisma.pdv_caixas.findFirst({ where: { tenant_id: tenantStr, nome: nomeCaixa } });
+        if (mesmoNome) {
+            return res.status(400).json({ message: `Já existe um caixa chamado "${nomeCaixa}". Use outro nome.` });
+        }
+
+        // Caixa NÃO FISCAL: não precisa de empresa, certificado nem série
+        if (!ehFiscal) {
+            const caixaNaoFiscal = await prisma.pdv_caixas.create({
+                data: {
+                    tenant_id: tenantStr,
+                    estabelecimento_id: null,
+                    nome: nomeCaixa,
+                    numero_caixa: numCaixa,
+                    fiscal: false,
+                    token_conexao: gerarTokenCaixa(),
+                    ativo: true
+                }
+            });
+            return res.status(201).json({
+                message: `Caixa não fiscal ${nomeCaixa} cadastrado com sucesso!`,
+                caixa: { id: caixaNaoFiscal.id, nome: caixaNaoFiscal.nome, numero_caixa: caixaNaoFiscal.numero_caixa, fiscal: false, token_conexao: caixaNaoFiscal.token_conexao, ativo: true }
+            });
+        }
+
         // 3. Garante ou cria as Séries NFC-e correspondentes (Modelo 65)
         // Caixa 1 -> Série 1 (.exe) e Série 51 (web)
         // Caixa 2 -> Série 2 (.exe) e Série 52 (web)
         const { serieExe, serieWeb } = await garantirSeriesCaixa(tenantStr, estab.id, numCaixa, ultimo_numero);
         const serie = serieExe;
+        const serieNum = serieExe?.serie ?? numCaixa;
 
         // 4. Gera o Token Único do Caixa
         const tokenConexao = gerarTokenCaixa();
@@ -1626,6 +1663,7 @@ export const criarCaixaPDV = async (req, res, next) => {
                 estabelecimento_id: estab.id,
                 nome: nomeCaixa,
                 numero_caixa: numCaixa,
+                fiscal: true,
                 serie_id: serie.id,
                 token_conexao: tokenConexao,
                 ativo: true
@@ -1709,7 +1747,7 @@ export const atualizarCaixaPDV = async (req, res, next) => {
         if (ativo !== undefined) dataUpdate.ativo = Boolean(ativo);
 
         // Se alterou a numeração de série
-        if (serie_numero !== undefined && Number(serie_numero) !== caixa.serie?.serie) {
+        if (caixa.fiscal !== false && caixa.estabelecimento_id && serie_numero !== undefined && Number(serie_numero) !== caixa.serie?.serie) {
             const novoNumSerie = Number(serie_numero);
             let novaSerie = await prisma.fiscal_series.findFirst({
                 where: { estabelecimento_id: caixa.estabelecimento_id, modelo: '65', serie: novoNumSerie },

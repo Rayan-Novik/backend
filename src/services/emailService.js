@@ -1,11 +1,11 @@
 import nodemailer from 'nodemailer';
 import ConfiguracaoModel from '../models/configuracaoModel.js';
 import dotenv from 'dotenv';
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../config/prisma.js';
 
 dotenv.config();
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 const formatCurrency = (value) => {
     return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(value);

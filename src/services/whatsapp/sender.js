@@ -1,8 +1,8 @@
 import { getSession } from './connection.js';
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../config/prisma.js';
 import { format } from 'date-fns';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 // 🟢 1. FUNÇÃO BASE DE ENVIO (COM BLINDAGEM)
 export const sendWhatsAppMessage = async (phone, contentOptions, id_tenant) => {

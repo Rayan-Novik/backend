@@ -1,7 +1,7 @@
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../config/prisma.js';
 import { getAvailableStrategies } from '../services/paymentFactory.js'; 
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 const GATEWAY_KEYS = [
     'MERCADOPAGO_ACCESS_TOKEN',

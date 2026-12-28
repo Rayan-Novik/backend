@@ -1,7 +1,7 @@
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../config/prisma.js';
 import { encrypt, decrypt } from '../services/cryptoService.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 const PLAINTEXT_KEYS = [
     'MERCADOPAGO_PUBLIC_KEY',

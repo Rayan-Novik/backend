@@ -2,10 +2,10 @@
 // iFood — Conexão (app único da Azun), Loja, Avaliações e Financeiro
 // =====================================================================
 import axios from 'axios';
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../../config/prisma.js';
 import { IFOOD_API_URL, ifoodApi, erroIfood, credenciaisAppAzun, appAzunConfigurado, pedirToken } from '../ifoodService.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 const falha = (msg, status = 422) => { const e = new Error(msg); e.status = status; return e; };
 

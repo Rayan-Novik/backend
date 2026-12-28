@@ -1,5 +1,5 @@
 import { MercadoPagoConfig, Payment } from 'mercadopago';
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../config/prisma.js';
 import PedidoModel from '../../models/pedidoModel.js';
 import UsuarioModel from '../../models/usuarioModel.js';
 import ConfiguracaoModel from '../../models/configuracaoModel.js';
@@ -7,7 +7,7 @@ import { registrarEntradaFinanceira } from '../../services/financialService.js';
 import { notificarPagamentoAprovado } from './webhookHelper.js';
 import { processarWebhookSmartPos } from '../../services/gateways/mercadoPagoPointService.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 export const processarMercadoPago = async (req, res) => {
     const paymentId = req.query['data.id'] || req.query.id || req.body?.data?.id || req.body?.id;

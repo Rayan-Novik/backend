@@ -1,5 +1,5 @@
-import { PrismaClient } from '@prisma/client';
-const prisma = new PrismaClient();
+import sharedPrisma from '../config/prisma.js';
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 import { MercadoPagoConfig, Preference } from 'mercadopago';
 import CarrinhoModel from '../models/carrinhoModel.js';
 import PedidoModel from '../models/pedidoModel.js';
@@ -836,6 +836,21 @@ export const getMeusPedidos = async (req, res, next) => {
 export const getAllPedidos = async (req, res, next) => {
     try {
         const { origem } = req.query;
+
+        // Tela de Pedidos do painel: lista por páginas (sem "pagina", mantém a lista completa de antes)
+        if (req.query.pagina) {
+            const lista = (v) => String(v || '').split(',').map((x) => x.trim()).filter(Boolean);
+            const resultado = await PedidoModel.findPaginado({
+                pagina: req.query.pagina,
+                limite: req.query.limite,
+                aba: req.query.aba,
+                pagamento: lista(req.query.pagamento),
+                logistica: lista(req.query.logistica),
+                busca: req.query.busca
+            }, Number(req.tenantId));
+            return res.json(resultado);
+        }
+
         let filtro = {};
         if (origem === 'ifood') filtro = { canal_venda: 'ifood' };
         else if (origem === 'site') filtro = { canal_venda: { not: 'ifood' } };

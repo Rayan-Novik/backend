@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../config/prisma.js';
 import { decrypt } from '../../services/cryptoService.js';
 import axios from 'axios';
 import https from 'https';
@@ -6,7 +6,7 @@ import forge from 'node-forge';
 import { SignedXml } from 'xml-crypto';
 import { DOMParser } from '@xmldom/xmldom';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 // ============================================================================
 // 1. GERAR A CHAVE DE ACESSO DE 44 DÍGITOS DA SEFAZ

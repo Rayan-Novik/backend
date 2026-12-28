@@ -1,12 +1,12 @@
 import cron from 'node-cron';
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../config/prisma.js';
 import { syncExternalProducts } from './legacySyncService.js';
 import { renovarTokenMercadoPago } from '../controllers/webhookController.js';
 
 // 🟢 IMPORTA A FUNÇÃO QUE LÊ OS EVENTOS DE PEDIDOS DO IFOOD
 import { lerFilaDeEventos } from './integration/ifood/ifoodOrderService.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 const activeTasks = {}; 
 const runningStates = {};

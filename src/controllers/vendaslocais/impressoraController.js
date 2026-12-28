@@ -1,7 +1,7 @@
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../config/prisma.js';
 import { generatePrintAgentToken, getPrintAgentStatus } from '../../services/printQueueService.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 // 🟢 0. CREDENCIAIS E STATUS DO SERVIÇO WINDOWS AzunImpressora (Pareamento automático 1-clique)
 export const obterCredenciaisAgente = async (req, res, next) => {

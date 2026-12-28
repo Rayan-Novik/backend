@@ -1,10 +1,10 @@
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../config/prisma.js';
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 import generateToken from '../../utils/generateToken.js';
 import ConfiguracaoModel from '../../models/configuracaoModel.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 export const loginAdmin = async (req, res, next) => {
     try {

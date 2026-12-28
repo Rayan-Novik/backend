@@ -1,11 +1,11 @@
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../config/prisma.js';
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 import generateToken from '../../utils/generateToken.js';
 import { encrypt, decrypt } from '../../services/cryptoService.js';
 import whazingDbService from '../../services/whatsapp/Whazing/whazingDbService.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 // ==========================================
 // 🔐 LOGIN EXCLUSIVO PARA FUNCIONÁRIOS

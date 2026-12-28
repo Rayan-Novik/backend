@@ -1,10 +1,10 @@
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../config/prisma.js';
 import { processarPagamento } from '../../services/paymentFactory.js';
 import { sendPixCobrança } from '../../services/whatsapp/whatsappPaymentService.js';
 import PedidoModel from '../../models/pedidoModel.js';
 import { encrypt } from '../../services/cryptoService.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 export const gerarCobrançaChat = async (req, res) => {
     try {

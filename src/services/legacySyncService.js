@@ -1,8 +1,8 @@
 import sql from 'mssql';
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../config/prisma.js';
 import { decrypt } from '../utils/crypto.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 const MAP = {
     id: 'cd_item',              

@@ -141,6 +141,9 @@ model pedidos {
   @@index([id_cupom_utilizado], map: "fk_pedidos_cupom")
   @@index([id_caixa_pdv], map: "idx_pedidos_caixa_pdv")
   @@index([id_tenant], map: "fk_pedidos_tenants")
+  @@index([id_tenant, data_pedido], map: "idx_pedidos_tenant_data")
+  @@index([id_tenant, status_entrega], map: "idx_pedidos_tenant_entrega")
+  @@index([id_tenant, canal_venda], map: "idx_pedidos_tenant_canal")
   @@index([sincronizado_cloud], map: "idx_sync_pedidos")
 }
 
@@ -283,6 +286,7 @@ model produtos {
   @@index([id_subcategoria], map: "id_subcategoria")
   @@index([id_fornecedor], map: "idx_produto_fornecedor")
   @@index([id_tenant], map: "fk_produtos_tenants")
+  @@index([id_tenant, ativo], map: "idx_produtos_tenant_ativo")
   @@index([sincronizado_cloud], map: "idx_sync_produtos")
 }
 
@@ -603,6 +607,7 @@ model log_estoque {
 
   @@index([id_usuario_responsavel], map: "fk_log_estoque_funcionario")
   @@index([id_produto], map: "idx_id_produto")
+  @@index([id_produto, data_movimentacao], map: "idx_log_estoque_produto_data")
   @@index([sincronizado_cloud], map: "idx_sync_log_estoque")
 }
 
@@ -1021,6 +1026,7 @@ model transacoes_financeiras {
   @@index([id_usuario], map: "fk_transacoes_usuarios")
   @@index([gateway_provider, gateway_id], map: "idx_gateway_provider_id")
   @@index([id_tenant], map: "fk_transacoes_tenant")
+  @@index([id_tenant, data_criacao], map: "idx_transacoes_tenant_data")
 }
 
 model financeiro_baixas {
@@ -1343,6 +1349,7 @@ model WhatsappMensagens {
 
   @@unique([whatsappId, id_tenant], map: "uk_whats_msg_id")
   @@index([remoteJid, id_tenant], map: "idx_whats_msg_contato")
+  @@index([remoteJid, id_tenant, data_envio], map: "idx_whats_msg_contato_data")
   @@index([id_tenant], map: "idx_whats_msg_tenant")
 }
 
@@ -1662,6 +1669,7 @@ model notas_fiscais {
   itens           nota_fiscal_itens[]
 
   @@index([id_tenant], map: "idx_nf_tenant")
+  @@index([id_tenant, data_emissao], map: "idx_nf_tenant_data")
   @@index([id_pedido], map: "idx_nf_pedido")
   @@index([chave_acesso], map: "idx_nf_chave")
   @@index([id_fornecedor], map: "idx_nf_fornecedor")
@@ -2520,8 +2528,9 @@ model fiscal_webhooks {
 model pdv_caixas {
   id                 String   @id @default(uuid())
   tenant_id          String
-  estabelecimento_id String
+  estabelecimento_id String?  // vazio = caixa não fiscal (sem NFC-e)
   nome               String   // Ex: Caixa 01, Caixa Principal
+  fiscal             Boolean  @default(true) // false = caixa não fiscal: vende sem emitir NFC-e
   numero_caixa       Int      @default(1)
   serie_id           String?
   token_conexao      String?  @unique @db.VarChar(100)
@@ -2530,7 +2539,7 @@ model pdv_caixas {
 
   turnos             pdv_turnos[]
   dispositivos       pdv_dispositivos[]
-  estabelecimento    fiscal_estabelecimentos @relation(fields: [estabelecimento_id], references: [id], onDelete: Cascade)
+  estabelecimento    fiscal_estabelecimentos? @relation(fields: [estabelecimento_id], references: [id], onDelete: Cascade)
   serie              fiscal_series?          @relation(fields: [serie_id], references: [id], onDelete: SetNull)
 
   created_at         DateTime @default(now())
@@ -2607,4 +2616,23 @@ model produto_fornecedor_vinculos {
 
   @@unique([id_tenant, cnpj_fornecedor, codigo_fornecedor], map: "uk_vinculo_fornecedor_item")
   @@index([id_produto], map: "idx_vinculo_produto")
+}
+
+// Sessões ativas do PDV (quem está logado em cada caixa). A tabela também é criada
+// pelo próprio PDV (garantirTabelaPdvSessoes); está aqui para o "prisma db push" não apagá-la.
+model pdv_sessoes_ativas {
+  caixa_id            String    @id @db.VarChar(64)
+  tenant_id           String    @db.VarChar(64)
+  ambiente_ativo      String    @db.VarChar(16)
+  operador_id         String?   @db.VarChar(64)
+  operador_nome       String?   @db.VarChar(255)
+  operador_codigo     String?   @db.VarChar(64)
+  session_token       String    @db.VarChar(128)
+  desconectado        Boolean?  @default(false)
+  desconectado_motivo String?   @db.VarChar(255)
+  ultimo_heartbeat    DateTime? @default(now()) @db.DateTime(0)
+  created_at          DateTime? @default(now()) @db.DateTime(0)
+  updated_at          DateTime? @default(now()) @db.DateTime(0)
+
+  @@index([tenant_id], map: "idx_sessao_tenant")
 }

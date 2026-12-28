@@ -1,6 +1,6 @@
 import Groq from "groq-sdk";
 import fs from "fs";
-import { PrismaClient } from '@prisma/client'; 
+import sharedPrisma from '../../config/prisma.js';
 import { gerarPixViaIA, registrarPedidoPagamentoNaEntrega } from '../whatsapp/whatsappPaymentService.js';
 import { sendCRMMessage } from '../whatsapp/sender.js';
 import { buildSystemPrompt } from './promptService.js';
@@ -9,7 +9,7 @@ import axios from 'axios';
 
 const delay = (ms) => new Promise(res => setTimeout(res, ms));
 
-const prisma = new PrismaClient(); 
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 const getAIConfigData = async (id_tenant) => {
     const config = await prisma.aiConfiguracoes.findUnique({

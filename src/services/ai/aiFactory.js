@@ -1,9 +1,9 @@
 // src/services/ai/aiFactory.js
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../config/prisma.js';
 import { callGroq } from './providers/groqProvider.js';
 import { callGemini } from './providers/geminiProvider.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 export const generateAIResponse = async (id_tenant, systemPrompt, historico, tools) => {
     const config = await prisma.aiConfiguracoes.findUnique({ where: { id_tenant: Number(id_tenant) } });

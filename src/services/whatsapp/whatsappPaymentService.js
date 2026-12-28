@@ -1,12 +1,12 @@
 // caminho: services/whatsapp/whatsappPaymentService.js
 
 import { getSession } from './connection.js';
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../config/prisma.js';
 import { processarPagamento } from '../paymentFactory.js';
 import { encrypt } from '../cryptoService.js';
 import { registrarEntradaFinanceira, gerarRecebivelDePedido } from '../financialService.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 const formatJid = (phoneOrJid) => {
     let jid = phoneOrJid;

@@ -1,6 +1,6 @@
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../../config/prisma.js';
 import { assertSafeOutboundTarget } from '../../../utils/ssrfGuard.js';
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 // 🟢 BUSCA AS CONFIGURAÇÕES DA LOJA
 export const getWhazingConfig = async (req, res) => {

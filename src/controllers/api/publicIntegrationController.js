@@ -1,8 +1,8 @@
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../config/prisma.js';
 import { encrypt, decrypt } from '../../services/cryptoService.js';
 import { processarPagamento } from '../../services/paymentFactory.js'; 
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 // ============================================================================
 // 1. CONSULTAR PRODUTOS

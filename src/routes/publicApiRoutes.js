@@ -1,12 +1,12 @@
 import express from 'express';
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../config/prisma.js';
 // 🚀 IMPORTANTE: Importando o porteiro (apiKeyAuth) e o segurança (requirePermission)
 import { apiKeyAuth, requirePermission } from '../middlewares/apiKeyAuth.js';
 import { decrypt } from '../services/cryptoService.js';
 import { dispatchWebhook } from '../services/webhookService.js';
 
 const router = express.Router();
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 // ============================================================================
 // PORTEIRO: Todas as rotas deste arquivo vão passar pela verificação da chave primeiro

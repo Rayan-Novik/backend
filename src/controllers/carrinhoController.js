@@ -1,6 +1,6 @@
 import CarrinhoModel from '../models/carrinhoModel.js';
-import { PrismaClient } from '@prisma/client';
-const prisma = new PrismaClient();
+import sharedPrisma from '../config/prisma.js';
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 export const getCarrinho = async (req, res) => {
     try {

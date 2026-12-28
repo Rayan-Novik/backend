@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../config/prisma.js';
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto'; // 🟢 Forçando o pacote nativo do Node para evitar crashes
 import { OAuth2Client } from 'google-auth-library';
@@ -9,7 +9,7 @@ import { sendWhatsAppMessage } from '../../services/whatsapp/sender.js';
 import { validarDadosCadastro } from '../../utils/validators.js';
 import { analisarIP } from '../../services/ipReputationService.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 const client = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 
 export const getAllUsuarios = async (req, res, next) => {

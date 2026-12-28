@@ -1,7 +1,7 @@
 import axios from 'axios';
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../config/prisma.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 // Base da API do iFood. IFOOD_API_URL só existe para testes com um servidor simulado.
 export const IFOOD_API_URL = process.env.IFOOD_API_URL || 'https://merchant-api.ifood.com.br';

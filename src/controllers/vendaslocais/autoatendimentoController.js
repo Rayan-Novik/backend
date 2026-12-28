@@ -1,7 +1,7 @@
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../config/prisma.js';
 import { processarPagamento } from '../../services/paymentFactory.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 // 🟢 FÓRMULA MATEMÁTICA: Calcula a distância em Metros entre o Cliente e a Loja
 const calcularDistancia = (lat1, lon1, lat2, lon2) => {

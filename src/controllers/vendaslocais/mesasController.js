@@ -1,8 +1,8 @@
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../config/prisma.js';
 import QRCode from 'qrcode';
 import crypto from 'crypto';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 // 🟢 FUNÇÃO AUXILIAR: Constrói a URL Inteligente (Com ou Sem Domínio Próprio)
 const buildMesaUrl = (tenant, token) => {

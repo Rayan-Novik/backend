@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../config/prisma.js';
 import { sendCRMMessage, deleteWhatsAppMessage, editWhatsAppMessage } from '../../services/whatsapp/sender.js';
 import { sendImage, sendVideo, sendDocument, sendAudio, sendContact } from '../../services/whatsapp/mediaSender.js';
 import { getSession, limparTudoDoTenant } from '../../services/whatsapp/connection.js';
@@ -8,7 +8,7 @@ import { getSession, limparTudoDoTenant } from '../../services/whatsapp/connecti
 // 🟢 IMPORTAÇÃO DO SERVIÇO DE IA (Somente Áudio)
 import { processAudioWithGroq } from '../../services/ai/groqService.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 // 🟢 Movi para o topo para evitar erro de inicialização no JavaScript
 const deletePhysicalFile = (conteudo) => {

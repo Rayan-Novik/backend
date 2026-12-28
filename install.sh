@@ -489,7 +489,7 @@ update_backend() {
     $COMPOSE_CMD up -d --no-deps backend
 
     echo -e "\n${YELLOW}[+] Sincronizando schema do banco de dados com Prisma ORM...${NC}"
-    docker exec azun_backend npx prisma db push --accept-data-loss || true
+    docker exec azun_backend npx prisma db push || echo "ATENCAO: o banco precisa de mudanca que apagaria dados. Nada foi apagado."
 
     echo -e "\n${GREEN}==============================================================================${NC}"
     echo -e "${GREEN}               [SUCESSO] BACKEND ATUALIZADO COM EXITO!                       ${NC}"

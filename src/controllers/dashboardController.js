@@ -1,9 +1,9 @@
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../config/prisma.js';
 import { startOfToday, subDays, format, endOfDay, startOfDay, parseISO } from 'date-fns';
 import { getValidAccessToken } from '../services/mercadoLivreService.js';
 import axios from 'axios';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 const getDatesFromQuery = (query) => {
     let { startDate, endDate } = query;

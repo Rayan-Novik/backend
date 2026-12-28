@@ -1,7 +1,7 @@
 import axios from 'axios';
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../config/prisma.js';
 import { assertSafeOutboundTarget } from '../utils/ssrfGuard.js';
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 export const dispatchWebhook = async (id_tenant, evento, payload) => {
     try {

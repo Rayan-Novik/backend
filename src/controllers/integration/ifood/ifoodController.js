@@ -1,8 +1,8 @@
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../../config/prisma.js';
 import * as loja from '../../../services/integration/ifood/ifoodLojaService.js';
 import * as pedidos from '../../../services/integration/ifood/ifoodOrderService.js';
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 // Erros dos serviços já vêm com mensagem em português e status HTTP
 const responder = (fn) => async (req, res) => {

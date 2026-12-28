@@ -1,8 +1,8 @@
-import { PrismaClient } from '@prisma/client';
+import sharedPrisma from '../../config/prisma.js';
 import { processarMensagemIA } from './groqService.js'; // 🚚 IA de Vendas/Delivery
 import { processarAgendamentoIA } from './aiSchedulingService.js'; // 🗓️ NOVA IA de Agendamentos
 
-const prisma = new PrismaClient();
+const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 export const handleAIAttendance = async (remoteJid, id_tenant, textoCliente) => {
     try {
