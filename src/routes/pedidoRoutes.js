@@ -26,6 +26,7 @@ import {
 
 import { protect } from '../middlewares/authMiddleware.js';
 import { requirePermission } from '../middlewares/permissionMiddleware.js';
+import { criarPedidoManual, getConfigPedidoManual } from '../controllers/pedidoManualController.js';
 
 // ==========================================================
 // 1. ROTAS PÚBLICAS DO MOTORISTA (NÃO EXIGEM LOGIN)
@@ -46,6 +47,9 @@ router.post('/', protect, criarPedido);                  // Criar um novo pedido
 // 3. ROTAS DA EQUIPE / ADMIN (PROTEGIDAS PELA CATRACA)
 // ==========================================================
 // Lista todos os pedidos da loja (Requer permissão de VISUALIZAR)
+// Pedido manual pelo painel (tela Novo pedido)
+router.get('/manual/config', protect, requirePermission('PEDIDOS_MANAGE'), getConfigPedidoManual);
+router.post('/manual', protect, requirePermission('PEDIDOS_MANAGE'), criarPedidoManual);
 router.get('/', protect, requirePermission('PEDIDOS_VIEW'), getAllPedidos);
 
 router.get('/novos/count', protect, requirePermission('PEDIDOS_VIEW'), getNovosPedidosCount);

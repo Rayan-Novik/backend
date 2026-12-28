@@ -1475,7 +1475,7 @@ export const listarCaixasPDV = async (req, res, next) => {
         });
 
         let caixas = await prisma.pdv_caixas.findMany({
-            where: { tenant_id: tenantStr },
+            where: { tenant_id: tenantStr, ativo: true }, // excluídos não aparecem
             include: {
                 serie: {
                     include: { numeracoes: true }
@@ -1815,19 +1815,39 @@ export const excluirCaixaPDV = async (req, res, next) => {
         const tenantStr = String(id_tenant);
         const { id } = req.params;
 
-        const totalCaixas = await prisma.pdv_caixas.count({
-            where: { tenant_id: tenantStr, ativo: true }
-        });
-        if (totalCaixas <= 1) {
-            return res.status(400).json({ message: "Não é possível excluir o único caixa do sistema." });
+        const caixa = await prisma.pdv_caixas.findFirst({ where: { id: String(id), tenant_id: tenantStr } });
+        if (!caixa) {
+            return res.status(404).json({ message: "Caixa não encontrado." });
         }
 
-        await prisma.pdv_caixas.update({
-            where: { id: String(id), tenant_id: tenantStr },
-            data: { ativo: false }
-        });
+        // Caixa que já teve turnos guarda histórico de vendas: não pode sumir do banco.
+        const turnos = await prisma.pdv_turnos.count({ where: { caixa_id: caixa.id } });
 
-        res.json({ message: "Caixa desativado com sucesso!" });
+        if (turnos === 0) {
+            // Nunca foi usado: exclui de verdade (dispositivos vão junto; série fiscal fica, só perde o vínculo).
+            await prisma.$executeRawUnsafe(`DELETE FROM pdv_cargas_sync WHERE caixa_id = ?`, caixa.id).catch(() => {});
+            await prisma.$executeRawUnsafe(`DELETE FROM pdv_sessoes_ativas WHERE caixa_id = ?`, caixa.id).catch(() => {});
+            await prisma.pdv_caixas.delete({ where: { id: caixa.id } });
+            return res.json({ excluido: true, message: `${caixa.nome} excluído.` });
+        }
+
+        // Já foi usado: sai da lista, o token deixa de funcionar e o computador é desvinculado.
+        // O nome ganha um sufixo para liberar o nome original para um caixa novo.
+        await prisma.pdv_caixas.update({
+            where: { id: caixa.id },
+            data: {
+                ativo: false,
+                token_conexao: null,
+                hardware_id: null,
+                nome: `${caixa.nome} (excluído ${caixa.id.slice(0, 4)})`
+            }
+        });
+        await prisma.$executeRawUnsafe(`DELETE FROM pdv_cargas_sync WHERE caixa_id = ?`, caixa.id).catch(() => {});
+        await prisma.$executeRawUnsafe(`DELETE FROM pdv_sessoes_ativas WHERE caixa_id = ?`, caixa.id).catch(() => {});
+        res.json({
+            excluido: false,
+            message: `${caixa.nome} saiu da lista e o token foi cancelado. Como ele já tem turnos registrados, o histórico de vendas foi mantido.`
+        });
     } catch (error) {
         next(error);
     }
@@ -2033,7 +2053,11 @@ export const dispararCargaCaixasPDV = async (req, res, next) => {
             logo_url: tenantDb?.imagem || tenantDb?.logo_url || ''
         };
 
-        // 5. Busca funcionários do tenant
+        // 5. Busca funcionários do tenant.
+        // Garante que o DONO da loja exista como colaborador: sem isso, quem só usa o painel
+        // não conseguia entrar no caixa desktop (nem com "admin").
+        await obterIdUsuarioReal({ id: "DONO" }, Number(id_tenant)).catch(e =>
+            console.warn("[PDV] Não foi possível garantir o dono na carga:", e.message));
         const funcsDb = await prisma.funcionarios.findMany({
             where: { id_tenant: Number(id_tenant), ativo: true },
             include: { cargos: true }
@@ -2049,10 +2073,17 @@ export const dispararCargaCaixasPDV = async (req, res, next) => {
                 papel = f.role;
             }
 
+            // O "dono da loja" é criado automaticamente com uma senha marcadora
+            // ('dono_usa_tenant_para_logar'), que nunca confere no PDV desktop.
+            // Ele entra com a MESMA senha do painel, que fica na tabela tenants.
+            const ehDono = f.hash_senha === 'dono_usa_tenant_para_logar'
+                || (f.isAdmin && tenantDb?.email && f.email === tenantDb.email && !String(f.hash_senha || '').startsWith('$2'));
+            const hashSenha = (ehDono && tenantDb?.hash_senha) ? tenantDb.hash_senha : (f.hash_senha || '');
+
             const dadosAcesso = {
                 id_funcionario: f.id_funcionario,
                 codigo_acesso: f.codigo_acesso || '',
-                hash_senha: f.hash_senha || '',
+                hash_senha: hashSenha,
                 role: papel,
                 isAdmin: Boolean(f.isAdmin),
                 permissoes: f.cargos?.permissoes || []
@@ -2184,11 +2215,55 @@ export const dispararCargaCaixasPDV = async (req, res, next) => {
             mesas: mesasFormatadas
         };
 
-        const dadosJsonStr = JSON.stringify(pacoteSincronizacao);
+        // 🔀 Sincronização POR TABELA: opcoes.tabelas = ['produtos', 'funcionarios', ...].
+        // Sem a lista (painel antigo ou "Sincronizar tudo"), vai a carga completa.
+        // O PDV só mexe no que veio no pacote: o resto do caixa fica como está.
+        const TABELAS_CARGA = ['produtos', 'categorias', 'formas_pagamento', 'funcionarios', 'mesas', 'empresa'];
+        const tabelasPedidas = Array.isArray(opcoes?.tabelas)
+            ? [...new Set(opcoes.tabelas.filter(t => TABELAS_CARGA.includes(t)))]
+            : [];
+        const cargaParcial = tabelasPedidas.length > 0 && tabelasPedidas.length < TABELAS_CARGA.length;
+
+        let pacoteEnviar = pacoteSincronizacao;
+        if (cargaParcial) {
+            const p = pacoteSincronizacao;
+            pacoteEnviar = { gerado_em: p.gerado_em, versao: p.versao, tenant_id: p.tenant_id, tabelas: tabelasPedidas };
+            for (const t of tabelasPedidas) {
+                if (t === 'produtos') Object.assign(pacoteEnviar, { produtos: p.produtos, total_produtos: p.total_produtos });
+                if (t === 'categorias') Object.assign(pacoteEnviar, { categorias: p.categorias, total_categorias: p.total_categorias });
+                if (t === 'formas_pagamento') Object.assign(pacoteEnviar, { formas_pagamento: p.formas_pagamento, total_formas: p.total_formas });
+                if (t === 'funcionarios') Object.assign(pacoteEnviar, { funcionarios: p.funcionarios, total_funcionarios: p.total_funcionarios });
+                if (t === 'mesas') Object.assign(pacoteEnviar, { mesas: p.mesas, total_mesas: p.total_mesas });
+                if (t === 'empresa') Object.assign(pacoteEnviar, { empresa: p.empresa, modulos: p.modulos, aparencia: p.aparencia, configuracoes: p.configuracoes });
+            }
+        }
 
         // Grava o lote direcionado para cada caixa selecionado
         for (const caixaId of caixas_ids) {
             const syncId = `SYNC-${caixaId}-${Date.now()}`;
+
+            // Se o caixa ainda não baixou um lote anterior, JUNTA os dois (enviar "produtos" e depois
+            // "funcionarios" antes do caixa sincronizar não pode perder os produtos).
+            let pacoteCaixa = pacoteEnviar;
+            if (cargaParcial) {
+                const pendente = await prisma.$queryRawUnsafe(
+                    `SELECT dados_json FROM pdv_cargas_sync WHERE caixa_id = ? AND tenant_id = ? AND status = 'PENDENTE' ORDER BY disparado_em DESC LIMIT 1`,
+                    caixaId, tenantStr
+                );
+                if (pendente?.length) {
+                    try {
+                        const anterior = JSON.parse(pendente[0].dados_json);
+                        pacoteCaixa = { ...anterior, ...pacoteEnviar };
+                        if (Array.isArray(anterior.tabelas)) {
+                            pacoteCaixa.tabelas = [...new Set([...anterior.tabelas, ...tabelasPedidas])];
+                        } else {
+                            delete pacoteCaixa.tabelas; // o anterior já era completo
+                        }
+                    } catch { /* lote anterior ilegível: segue só com o novo */ }
+                }
+            }
+            const dadosJsonStr = JSON.stringify(pacoteCaixa);
+
             await prisma.$executeRawUnsafe(
                 `DELETE FROM pdv_cargas_sync WHERE caixa_id = ? AND tenant_id = ? AND status = 'PENDENTE'`,
                 caixaId, tenantStr
@@ -2202,15 +2277,18 @@ export const dispararCargaCaixasPDV = async (req, res, next) => {
                 caixaId,
                 dadosJsonStr,
                 pacoteSincronizacao.versao,
-                produtosFormatados.length,
-                categoriasFormatadas.length,
-                formasFormatadas.length
+                Array.isArray(pacoteCaixa.produtos) ? pacoteCaixa.produtos.length : 0,
+                Array.isArray(pacoteCaixa.categorias) ? pacoteCaixa.categorias.length : 0,
+                Array.isArray(pacoteCaixa.formas_pagamento) ? pacoteCaixa.formas_pagamento.length : 0
             );
         }
 
         res.json({
             success: true,
-            message: `Lote de dados reais disparado com sucesso para ${caixas_ids.length} caixa(s)!`,
+            message: cargaParcial
+                ? `Sincronização de ${tabelasPedidas.join(', ')} enviada para ${caixas_ids.length} caixa(s)!`
+                : `Lote de dados reais disparado com sucesso para ${caixas_ids.length} caixa(s)!`,
+            tabelas: cargaParcial ? tabelasPedidas : TABELAS_CARGA,
             total_caixas: caixas_ids.length,
             total_produtos: produtosFormatados.length,
             total_categorias: categoriasFormatadas.length,
@@ -2235,7 +2313,7 @@ export const obterCargaSyncCaixa = async (req, res, next) => {
         let caixa = null;
         if (token) {
             caixa = await prisma.pdv_caixas.findFirst({
-                where: { token_conexao: String(token) }
+                where: { token_conexao: String(token), ativo: true }
             });
         }
 
@@ -2313,7 +2391,8 @@ export const obterCargaSyncCaixa = async (req, res, next) => {
             return res.json(dados);
         }
 
-        return res.json({ produtos: [], categorias: [], formas_pagamento: [], mesas: [] });
+        // Não devolve listas vazias: o caixa entenderia que a loja não tem produtos e apagaria o catálogo.
+        return res.status(503).json({ message: "Não foi possível gerar a carga agora. Tente novamente em instantes." });
 
     } catch (error) {
         next(error);
@@ -2395,9 +2474,9 @@ export const validarEVincularCaixa = async (req, res, next) => {
             });
         }
 
-        // 2. Consulta no banco de dados para checar se é um caixa real existente
+        // 2. Consulta no banco de dados para checar se é um caixa real existente (excluído não vale)
         const caixa = await prisma.pdv_caixas.findFirst({
-            where: { token_conexao: codigoLimpo }
+            where: { token_conexao: codigoLimpo, ativo: true }
         });
 
         if (!caixa) {
@@ -2452,6 +2531,7 @@ export const validarEVincularCaixa = async (req, res, next) => {
                 numero_caixa: caixa.numero_caixa,
                 token_conexao: codigoLimpo,
                 hardware_id: hwidCompleto,
+                fiscal: caixa.fiscal !== false,
                 serie_id: caixa.serie_id
             },
             tenant: {
@@ -2489,14 +2569,14 @@ export const limparVinculoCaixaPublico = async (req, res, next) => {
 
         if (codigoLimpo) {
             const caixa = await prisma.pdv_caixas.findFirst({
-                where: { token_conexao: codigoLimpo }
+                where: { token_conexao: codigoLimpo, ativo: true }
             });
             if (caixa) {
                 sessoesAtivasMap.delete(caixa.id);
                 await prisma.$executeRawUnsafe(`DELETE FROM pdv_sessoes_ativas WHERE caixa_id = ?`, caixa.id).catch(() => {});
                 await prisma.pdv_caixas.update({
                     where: { id: caixa.id },
-                    data: { hardware_id: null, ativo: true, token_conexao: codigoLimpo, updated_at: new Date() }
+                    data: { hardware_id: null, token_conexao: codigoLimpo, updated_at: new Date() }
                 });
                 caixasAfetados++;
             }
@@ -2504,14 +2584,14 @@ export const limparVinculoCaixaPublico = async (req, res, next) => {
 
         if (hwidBase && hwidBase.startsWith('HWID-')) {
             const caixasHwid = await prisma.pdv_caixas.findMany({
-                where: { hardware_id: { contains: hwidBase } }
+                where: { hardware_id: { contains: hwidBase }, ativo: true }
             });
             for (const cx of caixasHwid) {
                 sessoesAtivasMap.delete(cx.id);
                 await prisma.$executeRawUnsafe(`DELETE FROM pdv_sessoes_ativas WHERE caixa_id = ?`, cx.id).catch(() => {});
                 await prisma.pdv_caixas.update({
                     where: { id: cx.id },
-                    data: { hardware_id: null, ativo: true, updated_at: new Date() }
+                    data: { hardware_id: null, updated_at: new Date() }
                 });
                 caixasAfetados++;
             }

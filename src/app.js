@@ -29,6 +29,7 @@ import { initMPRefreshCron, initIfoodPollingCron } from './services/cronManager.
 import sharedPrisma from './config/prisma.js';
 import { obterCargaSyncCaixa, processarEmissaoFiscalVendaPDV } from './controllers/vendaslocais/pdvController.js';
 import { verifyPrintAgentToken, pollPendingPrintJobs, ackPrintJob } from './services/printQueueService.js';
+import { pdvEdicaoMiddleware } from './middleware/pdvEdicaoMiddleware.js';
 const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 dotenv.config();
@@ -321,6 +322,9 @@ app.use((req, res, next) => {
 
 // 🩺 Health Check direto do PDV Desktop
 app.all(['/api/pdv/health', '/pdv/health'], (req, res) => res.json({ status: 'OK', online: true, timestamp: new Date().toISOString() }));
+
+// 🔒 PDV fiscal só aceita token de caixa fiscal; PDV não fiscal só de caixa não fiscal.
+app.use(['/api/pdv', '/pdv', '/api/sync', '/sync'], pdvEdicaoMiddleware);
 
 // 📦 Recebimento de Vendas e Movimentações Offline do PDV Desktop
 app.post(['/api/sync/movimento', '/sync/movimento'], async (req, res) => {
