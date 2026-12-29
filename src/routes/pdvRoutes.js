@@ -57,6 +57,7 @@ import { protect } from '../middlewares/authMiddleware.js';
 // 🟢 Importando a nossa catraca inteligente
 import { requirePermission } from '../middlewares/permissionMiddleware.js';
 
+import { obterVendaAbertaCaixa, salvarVendaAbertaCaixa, obterVendaAbertaWeb, salvarVendaAbertaWeb } from '../controllers/vendaslocais/pdvVendaAbertaController.js';
 import { buscarClientesCaixa, crediarioClienteCaixa, verificarCrediarioCaixa, receberCrediarioCaixa, buscarClientesWeb, crediarioClienteWeb, verificarCrediarioWeb, receberCrediarioWeb } from '../controllers/vendaslocais/pdvClientesController.js';
 
 const router = express.Router();
@@ -86,6 +87,9 @@ router.get('/versao', obterVersaoPDV);
 router.post('/caixas/validar-vincular', validarEVincularCaixa);
 router.post('/caixas/limpar-vinculo', limparVinculoCaixaPublico);
 router.post('/caixas/recincronizar-hwid', recincronizarHwidCaixa);
+// Venda aberta do PDV de computador (antes das rotas /caixas/:id)
+router.get('/caixas/venda-aberta', obterVendaAbertaCaixa);
+router.put('/caixas/venda-aberta', salvarVendaAbertaCaixa);
 router.post('/caixas/:id/desvincular-hwid', protect, requirePermission('PDV_ACCESS'), desvincularHwidCaixa);
 router.get('/caixas', protect, requirePermission('PDV_ACCESS'), listarCaixasPDV);
 router.post('/caixas', protect, requirePermission('PDV_ACCESS'), criarCaixaPDV);
@@ -95,6 +99,9 @@ router.post('/caixas/:id/regerar-token', protect, requirePermission('PDV_ACCESS'
 router.post('/caixas/disparar-carga', protect, requirePermission('PDV_ACCESS'), dispararCargaCaixasPDV);
 router.get('/caixas/carga-sync', obterCargaSyncCaixa);
 // Clientes e crediário no PDV de computador (token do caixa)
+// Venda aberta compartilhada entre o PDV de computador e o PDV web
+router.get('/venda-aberta/:caixaId', protect, requirePermission('PDV_ACCESS'), obterVendaAbertaWeb);
+router.put('/venda-aberta/:caixaId', protect, requirePermission('PDV_ACCESS'), salvarVendaAbertaWeb);
 router.get('/caixas/clientes', buscarClientesCaixa);
 router.get('/caixas/clientes/:id/crediario', crediarioClienteCaixa);
 router.post('/caixas/crediario/verificar', verificarCrediarioCaixa);

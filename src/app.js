@@ -27,7 +27,7 @@ import { connectWhatsApp, restoreWhatsAppSessions } from './services/whatsapp/co
 import { initMPRefreshCron, initIfoodPollingCron } from './services/cronManager.js'; // 🟢 CRON DO IFOOD ADICIONADO AQUI
 
 import sharedPrisma from './config/prisma.js';
-import { obterCargaSyncCaixa, processarEmissaoFiscalVendaPDV } from './controllers/vendaslocais/pdvController.js';
+import { obterCargaSyncCaixa, processarEmissaoFiscalVendaPDV, obterIdUsuarioReal } from './controllers/vendaslocais/pdvController.js';
 import { verifyPrintAgentToken, pollPendingPrintJobs, ackPrintJob } from './services/printQueueService.js';
 import { pdvEdicaoMiddleware } from './middleware/pdvEdicaoMiddleware.js';
 import pdvDesktop from './services/pdvDesktopService.js';
@@ -574,18 +574,26 @@ app.post(['/api/sync/movimento', '/sync/movimento'], async (req, res) => {
                         try { turnoData = JSON.parse(turnoData); } catch (e) { turnoData = JSON.parse(turnoData.replace(/\\"/g, '"')); }
                     }
                     const saldoIni = Number(turnoData?.saldo_inicial || 0);
-                    let opId = Number(turnoData?.operador_id);
-                    if (isNaN(opId) || opId <= 0) {
-                        const func = await prisma.funcionarios.findFirst({ where: { id_tenant, ativo: true } });
-                        opId = func ? func.id_funcionario : consumidorPadrao.id_usuario;
-                    } else {
-                        // Verifica se o funcionário existe para respeitar a chave estrangeira
-                        const funcExiste = await prisma.funcionarios.findFirst({ where: { id_funcionario: opId, id_tenant } });
-                        if (!funcExiste) {
-                            const funcPadrao = await prisma.funcionarios.findFirst({ where: { id_tenant, ativo: true } });
-                            opId = funcPadrao ? funcPadrao.id_funcionario : opId;
-                        }
+                    // Operador de verdade: quem entrou no caixa. Procura pelo id, depois pelo código e pelo nome;
+                    // se não achar, fica no dono da loja (nunca num colaborador qualquer).
+                    const opNomeInformado = String(turnoData?.operador_nome || '').replace(/\|/g, '/').trim().slice(0, 80);
+                    let opId = null;
+                    const opIdNum = Number(turnoData?.operador_id);
+                    if (opIdNum > 0) {
+                        const f = await prisma.funcionarios.findFirst({ where: { id_funcionario: opIdNum, id_tenant } });
+                        if (f) opId = f.id_funcionario;
                     }
+                    const opCod = String(turnoData?.operador_codigo || '').trim();
+                    if (!opId && opCod) {
+                        const f = await prisma.funcionarios.findFirst({ where: { id_tenant, codigo_acesso: opCod } });
+                        if (f) opId = f.id_funcionario;
+                    }
+                    if (!opId && opNomeInformado && !['operador', 'operador web'].includes(opNomeInformado.toLowerCase())) {
+                        const f = await prisma.funcionarios.findFirst({ where: { id_tenant, nome_completo: opNomeInformado } });
+                        if (f) opId = f.id_funcionario;
+                    }
+                    if (!opId) opId = await obterIdUsuarioReal({ id: 'DONO' }, id_tenant);
+                    const tagOperador = opNomeInformado && opNomeInformado.toLowerCase() !== 'operador' ? `|OPERADOR:${opNomeInformado}` : '';
 
                     // Verifica se este terminal já tem uma sessão aberta
                     let caixaJaAberto = caixa?.id
@@ -603,7 +611,7 @@ app.post(['/api/sync/movimento', '/sync/movimento'], async (req, res) => {
                                 saldo_sistema: saldoIni,
                                 status: 'ABERTO',
                                 data_abertura: new Date(turnoData?.data_abertura || Date.now()),
-                                observacoes: `CAIXA_NUMERO:${numCx}|CAIXA_NOME:${nomeCx}${caixa?.id ? `|CAIXA_ID:${caixa.id}` : ''}`
+                                observacoes: `CAIXA_NUMERO:${numCx}|CAIXA_NOME:${nomeCx}${caixa?.id ? `|CAIXA_ID:${caixa.id}` : ''}${tagOperador}`
                             }
                         });
                         console.log(`[SYNC DESKTOP] 🔓 Turno aberto registrado no MySQL! Caixa #${numCx} (Sessão ID: ${caixaJaAberto.id_caixa}), Saldo: R$ ${saldoIni}`);

@@ -1,6 +1,12 @@
 import financeiroService from '../services/financialService.js';
 import sharedPrisma from '../config/prisma.js';
 
+// Nome de quem abriu o turno: o que o caixa informou (|OPERADOR:...) ou o colaborador ligado.
+const nomeOperadorCaixa = (cx) => {
+    const m = String(cx?.observacoes || '').match(/\|OPERADOR:([^|]+)/);
+    return (m && m[1].trim()) || cx?.funcionarios?.nome_completo || null;
+};
+
 const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 export const getDashboardFinanceiro = async (req, res) => {
@@ -725,7 +731,7 @@ export const getRelatorioFlashCaixa = async (req, res) => {
             vendasPorMetodo[metodo].count += 1;
 
             // Agrupa por Operador
-            const opNome = v.caixa_pdv?.funcionarios?.nome_completo || 'Balcão / Caixa Geral';
+            const opNome = nomeOperadorCaixa(v.caixa_pdv) || 'Balcão / Caixa Geral';
             if (!vendasPorOperador[opNome]) {
                 vendasPorOperador[opNome] = { operador: opNome, total: 0, count: 0 };
             }
@@ -764,7 +770,12 @@ export const getRelatorioFlashCaixa = async (req, res) => {
                 data_pedido: v.data_pedido,
                 hora: new Date(v.data_pedido).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
                 caixa_id: v.id_caixa_pdv,
-                operador: v.caixa_pdv?.funcionarios?.nome_completo || 'Não identificado',
+                // Campos que a tela usa (data, número/nome do caixa e forma de pagamento)
+                data: v.data_pedido,
+                id_caixa: v.caixa_pdv ? extrairNumeroCaixa(v.caixa_pdv) : null,
+                caixa_nome: v.caixa_pdv ? (caixasTerminais.find(t => t.numero_caixa === extrairNumeroCaixa(v.caixa_pdv))?.nome || `Caixa ${extrairNumeroCaixa(v.caixa_pdv)}`) : null,
+                metodo: v.metodo_pagamento,
+                operador: nomeOperadorCaixa(v.caixa_pdv) || 'Não identificado',
                 cliente: v.usuarios?.nome_completo || 'Consumidor Final',
                 metodo_pagamento: v.metodo_pagamento,
                 valor_bruto: Number(v.preco_itens || v.preco_total),
@@ -801,7 +812,7 @@ export const getRelatorioFlashCaixa = async (req, res) => {
                 id_caixa: cx.id_caixa,
                 numero_caixa: numCx,
                 nome_caixa: nomeCx,
-                operador: cx.funcionarios?.nome_completo || 'N/A',
+                operador: nomeOperadorCaixa(cx) || 'N/A',
                 data_abertura: cx.data_abertura,
                 data_fechamento: cx.data_fechamento,
                 status: cx.status,
@@ -967,7 +978,7 @@ export const getDetalhesSessaoCaixa = async (req, res) => {
                 id_caixa: caixa.id_caixa,
                 numero_caixa: numCaixa,
                 nome_caixa: `Caixa ${numCaixa}`,
-                operador: caixa.funcionarios?.nome_completo || 'Operador',
+                operador: nomeOperadorCaixa(caixa) || 'Operador',
                 data_abertura: caixa.data_abertura,
                 data_fechamento: caixa.data_fechamento,
                 status: caixa.status,

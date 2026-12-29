@@ -7,6 +7,12 @@ import { registrarEntradaFinanceira, gerarRecebivelDePedido } from '../../servic
 import { NFeService } from '../../modules/fiscal/services/NFeService.js';
 import { enqueuePrintJobs, isPrintAgentOnline } from '../../services/printQueueService.js';
 
+// Nome de quem abriu o turno: o que o caixa informou (|OPERADOR:...) ou o colaborador ligado.
+const nomeOperadorCaixa = (cx) => {
+    const m = String(cx?.observacoes || '').match(/\|OPERADOR:([^|]+)/);
+    return (m && m[1].trim()) || cx?.funcionarios?.nome_completo || null;
+};
+
 const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 // ============================================================================
@@ -1359,7 +1365,7 @@ export const getRelatorioFechamento = async (req, res, next) => {
         const relatorio = {
             info: {
                 id: caixa.id_caixa, 
-                operador: caixa.funcionarios?.nome_completo || 'Operador não identificado', 
+                operador: nomeOperadorCaixa(caixa) || 'Operador não identificado', 
                 abertura: caixa.data_abertura,
                 fechamento: caixa.data_fechamento, status: caixa.status, observacoes: caixa.observacoes
             },
@@ -1893,6 +1899,19 @@ const garantirTabelaCargasSync = async () => {
     }
 };
 
+// Finalizadoras da loja no formato do caixa de computador (só as cadastradas, nunca uma lista genérica)
+const formatarFormaCaixa = (f) => ({
+    id: f.id,
+    codigo_sefaz: f.codigo_sefaz,
+    descricao: f.descricao,
+    permite_troco: f.codigo_sefaz === '01' ? 1 : 0,
+    crediario: f.fin_crediario ? 1 : 0
+});
+const obterFormasCaixaFormatadas = async (tenantStr) => (await prisma.fiscal_formas_pagamento.findMany({
+    where: { tenant_id: String(tenantStr) },
+    orderBy: [{ codigo_sefaz: 'asc' }, { descricao: 'asc' }]
+})).map(formatarFormaCaixa);
+
 export const dispararCargaCaixasPDV = async (req, res, next) => {
     try {
         await garantirTabelaCargasSync();
@@ -2035,13 +2054,7 @@ export const dispararCargaCaixasPDV = async (req, res, next) => {
             nome: c.nome
         }));
 
-        const formasFormatadas = formasSefazDb.map(f => ({
-            id: f.id,
-            codigo_sefaz: f.codigo_sefaz,
-            descricao: f.descricao,
-            permite_troco: f.codigo_sefaz === '01' ? 1 : 0,
-            crediario: f.fin_crediario ? 1 : 0
-        }));
+        const formasFormatadas = formasSefazDb.map(formatarFormaCaixa);
 
         const empresaFormatada = {
             razao_social: estabDb?.empresa?.razao_social || tenantDb?.razao_social || tenantDb?.nome_fantasia || 'Empresa',
@@ -2381,6 +2394,8 @@ export const obterCargaSyncCaixa = async (req, res, next) => {
             const mesasVivas = await obterMesasDbFormatadas(id_tenant);
             dados.mesas = mesasVivas;
             dados.total_mesas = mesasVivas.length;
+            // Finalizadoras sempre as atuais da loja (a carga guardada pode ser de antes de uma mudança)
+            dados.formas_pagamento = await obterFormasCaixaFormatadas(tenantStr);
             return res.json(dados);
         }
 
@@ -2399,6 +2414,7 @@ export const obterCargaSyncCaixa = async (req, res, next) => {
             const mesasVivas = await obterMesasDbFormatadas(id_tenant);
             dados.mesas = mesasVivas;
             dados.total_mesas = mesasVivas.length;
+            dados.formas_pagamento = await obterFormasCaixaFormatadas(tenantStr);
             return res.json(dados);
         }
 
