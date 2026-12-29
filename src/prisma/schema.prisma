@@ -1127,6 +1127,9 @@ model financeiro_contas_receber {
   sync_id                String?   @unique @default(uuid()) @db.VarChar(36)
   sincronizado_cloud    Boolean   @default(false)
   deletado_em           DateTime?
+  // Regra da finalizadora que gerou esta conta (baixa automática)
+  origem_regra          String?   @db.VarChar(12)
+  id_finalizadora       String?   @db.VarChar(36)
 
   financeiro_baixas     financeiro_baixas[]
   financeiro_categorias financeiro_categorias? @relation(fields: [id_categoria], references: [id], map: "fk_fcr_categoria")
@@ -2238,10 +2241,12 @@ model fiscal_destinatarios {
   codigo_municipio_ibge String
   uf                    String
   cep                   String
+  id_usuario            Int?     // cliente da loja (cadastro único de clientes)
 
   created_at            DateTime @default(now())
   updated_at            DateTime @updatedAt
 
+  @@index([tenant_id, id_usuario])
   @@map("fiscal_destinatarios")
   @@unique([tenant_id, cpf_cnpj])
   @@index([tenant_id])
@@ -2470,6 +2475,18 @@ model fiscal_formas_pagamento {
   tenant_id    String
   descricao    String
   codigo_sefaz String
+  // Baixa automática no financeiro (null = comportamento antigo)
+  fin_modo            String?  @db.VarChar(12) // NA_HORA | A_PRAZO | EM_ABERTO
+  fin_dias            Int?     // dias até o dinheiro cair / prazo do fiado
+  fin_dias_uteis      Boolean  @default(false)
+  fin_parcelas        Int      @default(1)
+  fin_intervalo_dias  Int      @default(30)
+  fin_taxa_percent    Decimal  @default(0) @db.Decimal(6, 3)
+  fin_taxa_fixa       Decimal  @default(0) @db.Decimal(10, 2)
+  fin_taxa_tratamento String?  @db.VarChar(10) // DESPESA | LIQUIDO
+  fin_baixa_auto      Boolean  @default(false) // baixa sozinho no vencimento
+  fin_id_categoria    Int?     // categoria de receita
+  fin_crediario       Boolean  @default(false) // exige cliente e confere o limite do crediário
   created_at   DateTime       @default(now())
   updated_at   DateTime       @updatedAt
 
@@ -2635,4 +2652,48 @@ model pdv_sessoes_ativas {
   updated_at          DateTime? @default(now()) @db.DateTime(0)
 
   @@index([tenant_id], map: "idx_sessao_tenant")
+}
+
+
+// =============================================================================
+// Crediário: limite de compra a prazo por cliente
+// =============================================================================
+model crediario_config {
+  id_tenant            Int      @id
+  limite_padrao        Decimal  @default(0) @db.Decimal(10, 2) // usado para cliente sem limite próprio
+  bloquear_atraso_dias Int?     // bloqueia compra se tiver parcela atrasada há mais de N dias (null = não bloqueia)
+  juros_mes_percent    Decimal  @default(0) @db.Decimal(6, 3)
+  multa_percent        Decimal  @default(0) @db.Decimal(6, 3)
+  carencia_dias        Int      @default(0) // dias sem juros/multa depois do vencimento
+  atualizado_em        DateTime @default(now()) @updatedAt
+}
+
+model crediario_clientes {
+  id              Int      @id @default(autoincrement())
+  id_tenant       Int
+  id_usuario      Int
+  limite          Decimal  @default(0) @db.Decimal(10, 2)
+  bloqueado       Boolean  @default(false)
+  motivo_bloqueio String?  @db.VarChar(255)
+  dia_vencimento  Int?     // dia fixo do mês para as parcelas (1 a 28)
+  observacao      String?  @db.Text
+  criado_em       DateTime @default(now())
+  atualizado_em   DateTime @default(now()) @updatedAt
+
+  @@unique([id_tenant, id_usuario])
+  @@index([id_tenant])
+}
+
+model crediario_historico {
+  id             Int      @id @default(autoincrement())
+  id_tenant      Int
+  id_usuario     Int
+  tipo           String   @db.VarChar(20) // CADASTRO | LIMITE | BLOQUEIO | DESBLOQUEIO | VENCIMENTO
+  valor_anterior Decimal? @db.Decimal(10, 2)
+  valor_novo     Decimal? @db.Decimal(10, 2)
+  motivo         String?  @db.VarChar(255)
+  criado_por     Int?
+  criado_em      DateTime @default(now())
+
+  @@index([id_tenant, id_usuario])
 }

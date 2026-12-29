@@ -62,6 +62,7 @@ import impressoraRoutes from './impressoraRoutes.js';
 import fiscalRoutes from './fiscalRoutes.js';
 import tabelasFiscaisRoutes from './tabelasFiscaisRoutes.js';
 import driverRoutes from './driverRoutes.js';
+import clientesRoutes from './clientesRoutes.js';
 
 const router = express.Router();
 
@@ -71,6 +72,7 @@ router.get('/', (req, res) => {
 
 router.use('/produtos', produtoRoutes);
 router.use('/usuarios', usuarioRoutes);
+router.use('/clientes', clientesRoutes);
 router.use('/enderecos', enderecoRoutes);
 router.use('/pedidos', pedidoRoutes);
 router.use('/meuspedidos', pedidoRoutes);

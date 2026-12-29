@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import crediarioService from '../../services/crediarioService.js';
 import bcrypt from 'bcryptjs';
 import sharedPrisma from '../../config/prisma.js';
 import { decrypt, encrypt } from '../../services/cryptoService.js';
@@ -490,6 +491,13 @@ export const registrarVendaPDV = async (req, res, next) => {
             }
         }
 
+        // Crediário: confere cliente e limite antes de vender
+        const valorCrediario = await crediarioService.valorNoCrediario(id_tenant, metodoPagamentoFinal, pagamentos_multiplos, totalLiquido);
+        if (valorCrediario > 0) {
+            try { await crediarioService.verificarCompra(id_tenant, cliente_id ? idClienteFinal : null, valorCrediario); }
+            catch (e) { if (e.crediario) return res.status(400).json({ message: e.message }); throw e; }
+        }
+
         const venda = await prisma.$transaction(async (tx) => {
             const novoPedido = await tx.pedidos.create({
                 data: {
@@ -590,7 +598,9 @@ export const registrarVendaPDV = async (req, res, next) => {
         });
 
         try {
-            await gerarRecebivelDePedido(venda, id_tenant);
+            await gerarRecebivelDePedido(venda, id_tenant, Array.isArray(pagamentos_multiplos) && pagamentos_multiplos.length > 1
+                ? pagamentos_multiplos
+                : (forma_pagamento_id ? [{ forma_id: forma_pagamento_id, descricao: metodoPagamentoFinal, valor: totalLiquido }] : null));
             if (Array.isArray(pagamentos_multiplos) && pagamentos_multiplos.length > 1) {
                 for (let idx = 0; idx < pagamentos_multiplos.length; idx++) {
                     const pg = pagamentos_multiplos[idx];
@@ -2029,7 +2039,8 @@ export const dispararCargaCaixasPDV = async (req, res, next) => {
             id: f.id,
             codigo_sefaz: f.codigo_sefaz,
             descricao: f.descricao,
-            permite_troco: f.codigo_sefaz === '01' ? 1 : 0
+            permite_troco: f.codigo_sefaz === '01' ? 1 : 0,
+            crediario: f.fin_crediario ? 1 : 0
         }));
 
         const empresaFormatada = {

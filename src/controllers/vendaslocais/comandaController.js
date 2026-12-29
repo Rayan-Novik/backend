@@ -1,4 +1,5 @@
 import sharedPrisma from '../../config/prisma.js';
+import crediarioService from '../../services/crediarioService.js';
 import { registrarEntradaFinanceira, gerarRecebivelDePedido } from '../../services/financialService.js';
 import { obterIdUsuarioReal, processarEmissaoFiscalVendaPDV } from './pdvController.js'; 
 import { enqueuePrintJobs, isPrintAgentOnline } from '../../services/printQueueService.js';
@@ -393,6 +394,13 @@ export const fecharPagamentoComanda = async (req, res, next) => {
             : (listaPagamentos ? listaPagamentos.reduce((acc, p) => acc + p.valor, 0) : totalFinal);
         const troco = Number(Math.max(0, totalRecebido - totalFinal).toFixed(2));
 
+        // Crediário: confere cliente e limite antes de fechar
+        const valorCrediario = await crediarioService.valorNoCrediario(id_tenant, descricaoPagamento, listaPagamentos, totalFinal);
+        if (valorCrediario > 0) {
+            try { await crediarioService.verificarCompra(id_tenant, comanda.id_usuario, valorCrediario); }
+            catch (e) { if (e.crediario) return res.status(400).json({ message: e.message }); throw e; }
+        }
+
         let pedidoAtualizado = null;
 
         await prisma.$transaction(async (tx) => {
@@ -459,7 +467,7 @@ export const fecharPagamentoComanda = async (req, res, next) => {
 
         // 5. Integração com o Financeiro (suporta pagamento único ou múltiplo)
         try {
-            await gerarRecebivelDePedido(pedidoAtualizado || { ...comanda, preco_total: totalFinal }, id_tenant);
+            await gerarRecebivelDePedido(pedidoAtualizado || { ...comanda, preco_total: totalFinal }, id_tenant, listaPagamentos && listaPagamentos.length > 1 ? listaPagamentos : null);
             if (listaPagamentos && listaPagamentos.length > 0) {
                 for (let idx = 0; idx < listaPagamentos.length; idx++) {
                     const pg = listaPagamentos[idx];

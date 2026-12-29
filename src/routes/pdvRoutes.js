@@ -57,6 +57,8 @@ import { protect } from '../middlewares/authMiddleware.js';
 // 🟢 Importando a nossa catraca inteligente
 import { requirePermission } from '../middlewares/permissionMiddleware.js';
 
+import { buscarClientesCaixa, crediarioClienteCaixa, verificarCrediarioCaixa, receberCrediarioCaixa, buscarClientesWeb, crediarioClienteWeb, verificarCrediarioWeb, receberCrediarioWeb } from '../controllers/vendaslocais/pdvClientesController.js';
+
 const router = express.Router();
 
 // 🩺 Health Check público para checagem de conectividade do PDV Desktop
@@ -92,6 +94,16 @@ router.delete('/caixas/:id', protect, requirePermission('PDV_ACCESS'), excluirCa
 router.post('/caixas/:id/regerar-token', protect, requirePermission('PDV_ACCESS'), regerarTokenCaixaPDV);
 router.post('/caixas/disparar-carga', protect, requirePermission('PDV_ACCESS'), dispararCargaCaixasPDV);
 router.get('/caixas/carga-sync', obterCargaSyncCaixa);
+// Clientes e crediário no PDV de computador (token do caixa)
+router.get('/caixas/clientes', buscarClientesCaixa);
+router.get('/caixas/clientes/:id/crediario', crediarioClienteCaixa);
+router.post('/caixas/crediario/verificar', verificarCrediarioCaixa);
+router.post('/caixas/crediario/receber', receberCrediarioCaixa);
+// Clientes e crediário no PDV web (usuário logado)
+router.get('/clientes', protect, requirePermission('PDV_ACCESS'), buscarClientesWeb);
+router.get('/clientes/:id/crediario', protect, requirePermission('PDV_ACCESS'), crediarioClienteWeb);
+router.post('/crediario/verificar', protect, requirePermission('PDV_ACCESS'), verificarCrediarioWeb);
+router.post('/crediario/receber', protect, requirePermission('PDV_ACCESS'), receberCrediarioWeb);
 router.get('/produtos/:id/composicoes', protect, requirePermission('PDV_ACCESS'), obterComposicoesProdutoPDV);
 router.post('/caixas/vincular', vincularCaixaPDV);
 router.get('/caixas/mesas', obterMesasSync);

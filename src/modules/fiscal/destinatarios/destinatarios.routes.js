@@ -20,7 +20,7 @@ destinatariosRouter.get('/', async (req, res) => {
 destinatariosRouter.post('/', async (req, res) => {
   try {
     const tenant_id = getTenantId(req);
-    const { tenant_id: _t, ...data } = req.body;
+    const { tenant_id: _t, id_usuario: _u, ...data } = req.body;
     const destinatario = await prisma.fiscal_destinatarios.create({
       data: { ...data, tenant_id }
     });
@@ -32,7 +32,9 @@ destinatariosRouter.post('/', async (req, res) => {
 
 destinatariosRouter.put('/:id', async (req, res) => {
   try {
-    const { tenant_id, id, created_at, updated_at, ...updateData } = req.body;
+    const { tenant_id, id, created_at, updated_at, id_usuario, ...updateData } = req.body;
+    const daLoja = await prisma.fiscal_destinatarios.findFirst({ where: { id: req.params.id, tenant_id: String(getTenantId(req)) } });
+    if (!daLoja) return res.status(404).json({ error: 'Cliente não encontrado nesta loja.' });
     const destinatario = await prisma.fiscal_destinatarios.update({
       where: { id: req.params.id },
       data: updateData
@@ -45,6 +47,8 @@ destinatariosRouter.put('/:id', async (req, res) => {
 
 destinatariosRouter.delete('/:id', async (req, res) => {
   try {
+    const daLoja = await prisma.fiscal_destinatarios.findFirst({ where: { id: req.params.id, tenant_id: String(getTenantId(req)) } });
+    if (!daLoja) return res.status(404).json({ error: 'Cliente não encontrado nesta loja.' });
     await prisma.fiscal_destinatarios.delete({ where: { id: req.params.id } });
     return res.status(204).send();
   } catch (error) {

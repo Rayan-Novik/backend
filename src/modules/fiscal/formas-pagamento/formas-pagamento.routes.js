@@ -97,7 +97,9 @@ formasPagamentoRouter.get('/integracoes', async (req, res) => {
     const conectadas = await integracoesConectadas(tenant_id);
     const porTipo = integracoesPorTipo();
     const regras = await prisma.gateway_rules.findMany({ where: { id_tenant: Number(tenant_id), is_active: true } });
+    const categorias_receita = await prisma.financeiro_categorias.findMany({ where: { id_tenant: Number(tenant_id), tipo: 'RECEITA', ativo: true }, select: { id: true, nome: true }, orderBy: { nome: 'asc' } });
     return res.json({
+      categorias_receita,
       tipos: TIPOS_INTEGRACAO.map(t => ({
         ...t,
         integracoes: (porTipo[t.method] || []).map(p => ({ provider: p, nome: NOMES_INTEGRACAO[p] || p, conectada: conectadas.has(p) })),
@@ -178,12 +180,45 @@ formasPagamentoRouter.put('/:id/integracao', async (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
+// Baixa automática no financeiro: lê e valida os campos fin_*
+// ---------------------------------------------------------------------------
+const MODOS_FIN = ['NA_HORA', 'A_PRAZO', 'EM_ABERTO'];
+const lerConfigFinanceira = async (body, tenant_id) => {
+  if (!body || body.fin_modo === undefined) return {};
+  const modo = body.fin_modo ? String(body.fin_modo) : null;
+  if (modo && !MODOS_FIN.includes(modo)) throw new Error('Modo de baixa inválido.');
+  const int = (v, min, max, padrao) => { const n = parseInt(v, 10); return Number.isFinite(n) ? Math.min(Math.max(n, min), max) : padrao; };
+  const dec = (v, max) => { const n = Number(String(v ?? 0).replace(',', '.')); if (!Number.isFinite(n) || n < 0 || n > max) throw new Error('Taxa inválida.'); return Math.round(n * 1000) / 1000; };
+  let fin_id_categoria = null;
+  if (body.fin_id_categoria) {
+    const cat = await prisma.financeiro_categorias.findFirst({ where: { id: Number(body.fin_id_categoria), id_tenant: Number(tenant_id), tipo: 'RECEITA' } });
+    if (!cat) throw new Error('Categoria de receita não encontrada nesta loja.');
+    fin_id_categoria = cat.id;
+  }
+  return {
+    fin_modo: modo,
+    fin_dias: modo && modo !== 'NA_HORA' ? int(body.fin_dias, 0, 365, 30) : null,
+    fin_dias_uteis: Boolean(body.fin_dias_uteis),
+    fin_parcelas: modo && modo !== 'NA_HORA' ? int(body.fin_parcelas, 1, 60, 1) : 1,
+    fin_intervalo_dias: int(body.fin_intervalo_dias, 1, 365, 30),
+    fin_taxa_percent: dec(body.fin_taxa_percent, 100),
+    fin_taxa_fixa: Math.round(dec(body.fin_taxa_fixa, 100000) * 100) / 100,
+    fin_taxa_tratamento: body.fin_taxa_tratamento === 'LIQUIDO' ? 'LIQUIDO' : 'DESPESA',
+    fin_baixa_auto: modo === 'A_PRAZO' ? Boolean(body.fin_baixa_auto) : false,
+    fin_id_categoria,
+    fin_crediario: modo === 'EM_ABERTO' ? Boolean(body.fin_crediario) : false
+  };
+};
+
+// ---------------------------------------------------------------------------
 // Cadastro (sempre dentro da própria loja)
 // ---------------------------------------------------------------------------
 formasPagamentoRouter.post('/', async (req, res) => {
   try {
     const tenant_id = getTenantId(req);
     const { id, descricao, codigo_sefaz } = req.body;
+    let fin;
+    try { fin = await lerConfigFinanceira(req.body, tenant_id); } catch (e) { return res.status(400).json({ message: e.message }); }
 
     let forma;
     if (id) {
@@ -191,11 +226,11 @@ formasPagamentoRouter.post('/', async (req, res) => {
       if (!atual) return res.status(404).json({ message: 'Finalizadora não encontrada.' });
       forma = await prisma.fiscal_formas_pagamento.update({
         where: { id },
-        data: { descricao, codigo_sefaz }
+        data: { descricao, codigo_sefaz, ...fin }
       });
     } else {
       forma = await prisma.fiscal_formas_pagamento.create({
-        data: { tenant_id: String(tenant_id), descricao, codigo_sefaz }
+        data: { tenant_id: String(tenant_id), descricao, codigo_sefaz, ...fin }
       });
     }
     return res.status(201).json(forma);
@@ -210,9 +245,11 @@ formasPagamentoRouter.put('/:id', async (req, res) => {
     const atual = await prisma.fiscal_formas_pagamento.findFirst({ where: { id: req.params.id, tenant_id: String(tenant_id) } });
     if (!atual) return res.status(404).json({ message: 'Finalizadora não encontrada.' });
     const { descricao, codigo_sefaz } = req.body;
+    let fin;
+    try { fin = await lerConfigFinanceira(req.body, tenant_id); } catch (e) { return res.status(400).json({ message: e.message }); }
     const result = await prisma.fiscal_formas_pagamento.update({
       where: { id: req.params.id },
-      data: { ...(descricao !== undefined && { descricao }), ...(codigo_sefaz !== undefined && { codigo_sefaz }) }
+      data: { ...(descricao !== undefined && { descricao }), ...(codigo_sefaz !== undefined && { codigo_sefaz }), ...fin }
     });
     return res.json(result);
   } catch (error) {

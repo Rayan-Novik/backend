@@ -10,6 +10,7 @@
 // =============================================================================
 import crypto from 'crypto';
 import prisma from '../config/prisma.js';
+import crediarioService from '../services/crediarioService.js';
 import { registrarEntradaFinanceira, gerarRecebivelDePedido } from '../services/financialService.js';
 import { syncEstoqueIfoodAutomated } from './integration/ifood/produtoIfoodController.js';
 
@@ -215,6 +216,12 @@ export const criarPedidoManual = async (req, res, next) => {
 
         // ---------- 4. Grava pedido + itens + estoque (tudo junto) ----------
         const statusPagamento = pago ? 'PAGO' : 'PENDENTE';
+        // Crediário: confere cliente e limite
+        const valorCrediario = await crediarioService.valorNoCrediario(id_tenant, forma.gravar, null, precoTotal);
+        if (valorCrediario > 0) {
+            try { await crediarioService.verificarCompra(id_tenant, id_cliente ? idUsuario : null, valorCrediario); }
+            catch (e) { if (e.crediario) return res.status(400).json({ message: e.message }); throw e; }
+        }
         const usuarioLogado = Number(req.user?.id_usuario) || null;
         const pedido = await prisma.$transaction(async (tx) => {
             const novo = await tx.pedidos.create({

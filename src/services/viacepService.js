@@ -20,6 +20,7 @@ export const buscarEnderecoPorCep = async (cep) => {
       bairro: data.bairro,
       cidade: data.localidade,
       estado: data.uf,
+      ibge: data.ibge,
     };
   } catch (error) {
     throw error;

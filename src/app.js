@@ -30,6 +30,8 @@ import sharedPrisma from './config/prisma.js';
 import { obterCargaSyncCaixa, processarEmissaoFiscalVendaPDV } from './controllers/vendaslocais/pdvController.js';
 import { verifyPrintAgentToken, pollPendingPrintJobs, ackPrintJob } from './services/printQueueService.js';
 import { pdvEdicaoMiddleware } from './middleware/pdvEdicaoMiddleware.js';
+import pdvDesktop from './services/pdvDesktopService.js';
+import { cancelarFinanceiroDoPedido } from './services/financialService.js';
 const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
 dotenv.config();
@@ -374,11 +376,8 @@ app.post(['/api/sync/movimento', '/sync/movimento'], async (req, res) => {
             });
         }
 
-        // Busca ou abre uma sessão de caixa_pdv para registrar o saldo
-        let caixaAberto = await prisma.caixa_pdv.findFirst({
-            where: { id_tenant, status: 'ABERTO' },
-            orderBy: { data_abertura: 'desc' }
-        });
+        // Sessão de caixa aberta DESTE terminal (sessões antigas sem marca continuam valendo)
+        let caixaAberto = await pdvDesktop.acharSessaoTerminal(id_tenant, caixa);
 
         const processados = [];
         const erros = [];
@@ -415,11 +414,14 @@ app.post(['/api/sync/movimento', '/sync/movimento'], async (req, res) => {
                         }
                     }
 
+                    // Cliente da venda: escolhido no caixa, ou achado pelo CPF da nota
+                    const idClienteVenda = await pdvDesktop.resolverClienteVenda(id_tenant, venda, consumidorPadrao);
+
                     // Cria o pedido no MySQL
                     const novoPedido = await prisma.pedidos.create({
                         data: {
                             id_tenant: id_tenant,
-                            id_usuario: consumidorPadrao.id_usuario,
+                            id_usuario: idClienteVenda,
                             id_caixa_pdv: caixaAberto ? caixaAberto.id_caixa : null,
                             sync_id: item.registro_id || undefined,
                             preco_itens: totalLiquido,
@@ -474,12 +476,19 @@ app.post(['/api/sync/movimento', '/sync/movimento'], async (req, res) => {
                         }
                     }
 
-                    // Incrementa saldo do caixa aberto se houver
+                    // Saldo do caixa: total da venda (todas as formas), igual ao cálculo do próprio PDV no fechamento
                     if (caixaAberto) {
                         await prisma.caixa_pdv.update({
                             where: { id_caixa: caixaAberto.id_caixa },
                             data: { saldo_sistema: { increment: totalLiquido } }
                         }).catch(() => {});
+                    }
+
+                    // Contas a receber na hora, pela regra de cada finalizadora (taxa, prazo, crediário)
+                    try {
+                        await pdvDesktop.lancarFinanceiroVenda(novoPedido, id_tenant, venda);
+                    } catch (finErr) {
+                        console.warn(`[SYNC DESKTOP] ⚠️ Venda ${novoPedido.id_pedido} salva, mas o financeiro não foi lançado: ${finErr.message}`);
                     }
 
                     // 🪑 Libera a Mesa e finaliza comanda associada caso a venda tenha vindo de uma mesa
@@ -578,11 +587,10 @@ app.post(['/api/sync/movimento', '/sync/movimento'], async (req, res) => {
                         }
                     }
 
-                    // Verifica se já existe um caixa aberto para esse tenant
-                    let caixaJaAberto = await prisma.caixa_pdv.findFirst({
-                        where: { id_tenant, status: 'ABERTO' },
-                        orderBy: { data_abertura: 'desc' }
-                    });
+                    // Verifica se este terminal já tem uma sessão aberta
+                    let caixaJaAberto = caixa?.id
+                        ? await prisma.caixa_pdv.findFirst({ where: { id_tenant, status: 'ABERTO', observacoes: { contains: `|CAIXA_ID:${caixa.id}` } }, orderBy: { data_abertura: 'desc' } })
+                        : await prisma.caixa_pdv.findFirst({ where: { id_tenant, status: 'ABERTO' }, orderBy: { data_abertura: 'desc' } });
 
                     if (!caixaJaAberto) {
                         const numCx = caixa ? caixa.numero_caixa : (Number(turnoData?.numero_caixa) || 1);
@@ -610,9 +618,10 @@ app.post(['/api/sync/movimento', '/sync/movimento'], async (req, res) => {
                     }
                     const saldoFim = Number(fechData?.saldo_final || 0);
                     
-                    // Fecha todos os caixas abertos do tenant com saldo_final correto
+                    // Fecha a sessão deste terminal (ou, se não houver marca, as abertas sem marca, como antes)
+                    const sessaoFechar = await pdvDesktop.acharSessaoTerminal(id_tenant, caixa);
                     const fechados = await prisma.caixa_pdv.updateMany({
-                        where: { id_tenant, status: 'ABERTO' },
+                        where: sessaoFechar ? { id_caixa: sessaoFechar.id_caixa } : { id_tenant, status: 'ABERTO', NOT: { observacoes: { contains: '|CAIXA_ID:' } } },
                         data: {
                             status: 'FECHADO',
                             saldo_final: saldoFim,
@@ -680,13 +689,15 @@ app.post(['/api/sync/movimento', '/sync/movimento'], async (req, res) => {
                             }
                         }
 
-                        // Estorna saldo do caixa aberto se houver
+                        // Estorna o saldo do caixa (total da venda, como foi somado)
                         if (caixaAberto && Number(pedido.preco_total) > 0) {
                             await prisma.caixa_pdv.update({
                                 where: { id_caixa: caixaAberto.id_caixa },
                                 data: { saldo_sistema: { decrement: Number(pedido.preco_total) } }
                             }).catch(() => {});
                         }
+                        // Cancela as contas a receber da venda (e a taxa do cartão), com estorno no histórico
+                        await cancelarFinanceiroDoPedido(id_tenant, pedido.id_pedido, `Venda ${pedido.id_pedido} cancelada no PDV`).catch(e => console.warn('[SYNC DESKTOP] cancelamento financeiro:', e.message));
 
                         // Atualiza tabela notas_fiscais
                         await prisma.notas_fiscais.updateMany({

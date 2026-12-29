@@ -6,6 +6,7 @@ const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 export const getDashboardFinanceiro = async (req, res) => {
     try {
         const { startDate, endDate } = req.query;
+        await financeiroService.baixarRecebiveisAutomaticos(req.tenantId);
         const dados = await financeiroService.getDashboardFinanceiro(startDate, endDate, req.tenantId);
         res.json(dados);
     } catch (error) {
@@ -131,6 +132,13 @@ export const getRelatorioTransacoes = async (req, res) => {
     }
 };
 
+// Situação para a tela: conta em aberto com vencimento antes de hoje é "VENCIDO"
+const EM_ABERTO = ['PENDENTE', 'PARCIALMENTE_PAGO', 'VENCIDO'];
+const situacao = (c, hoje) => {
+    const vencida = EM_ABERTO.includes(c.status) && new Date(c.data_vencimento) < hoje;
+    return { vencida, status_exibicao: vencida ? 'VENCIDO' : (c.status === 'VENCIDO' ? 'PENDENTE' : c.status) };
+};
+
 export const listarContasPagar = async (req, res) => {
     try {
         const { startDate, endDate, status } = req.query;
@@ -138,7 +146,14 @@ export const listarContasPagar = async (req, res) => {
         // Garante que o tenantId é número (Evita falha silenciosa do Prisma)
         let where = { id_tenant: Number(req.tenantId) };
         
-        if (status && status !== 'TODOS') {
+        const hoje = financeiroService.inicioDeHojeUTC();
+        if (status === 'VENCIDO') {
+            // Vencidas: em aberto e com vencimento antes de hoje (qualquer período)
+            where.status = { in: ['PENDENTE', 'PARCIALMENTE_PAGO', 'VENCIDO'] };
+            where.data_vencimento = { lt: hoje };
+        } else if (status === 'ABERTO') {
+            where.status = { in: ['PENDENTE', 'PARCIALMENTE_PAGO', 'VENCIDO'] };
+        } else if (status && status !== 'TODOS') {
             where.status = status;
             
             // Se filtrou por status específico (ex: PAGO), só olha as datas do filtro
@@ -168,7 +183,6 @@ export const listarContasPagar = async (req, res) => {
             }
         }
 
-        console.log("🔍 QUERY ENVIADA AO BANCO (PAGAR):", JSON.stringify(where, null, 2));
 
         const contas = await prisma.financeiro_contas_pagar.findMany({
             where,
@@ -180,13 +194,13 @@ export const listarContasPagar = async (req, res) => {
             orderBy: { data_vencimento: 'asc' }
         });
 
-        console.log("✅ RESULTADO DO BANCO (PAGAR):", contas.length, "contas.");
 
         const contasFormatadas = contas.map(c => ({
             ...c,
             // 🟢 CORRIGIDO AQUI: Adaptando o nome de volta para o frontend
             fornecedor: c.fornecedores ? { nome_loja: c.fornecedores.nome_loja } : null,
-            categoria: c.financeiro_categorias
+            categoria: c.financeiro_categorias,
+            ...situacao(c, hoje)
         }));
 
         res.json(contasFormatadas);
@@ -253,6 +267,21 @@ export const getContaPagarById = async (req, res) => {
     }
 };
 
+const vincularRecebiveisAntigos = async (id_tenant) => {
+    try {
+        const soltas = await prisma.financeiro_contas_receber.findMany({
+            where: { id_tenant, id_pedido: null, descricao: { startsWith: 'Venda' } },
+            select: { id: true, descricao: true }, take: 500
+        });
+        for (const c of soltas) {
+            const m = /^Venda(?: PDV)? #(\d+)/.exec(c.descricao || '');
+            if (!m) continue;
+            const pedido = await prisma.pedidos.findFirst({ where: { id_pedido: Number(m[1]), id_tenant }, select: { id_pedido: true } });
+            if (pedido) await prisma.financeiro_contas_receber.update({ where: { id: c.id }, data: { id_pedido: pedido.id_pedido } });
+        }
+    } catch (e) { console.warn('[Financeiro] vincular contas antigas:', e.message); }
+};
+
 export const listarContasReceber = async (req, res) => {
     try {
         const { startDate, endDate, status } = req.query;
@@ -260,7 +289,14 @@ export const listarContasReceber = async (req, res) => {
         
         let where = { id_tenant: id_tenant };
         
-        if (status && status !== 'TODOS') {
+        const hoje = financeiroService.inicioDeHojeUTC();
+        if (status === 'VENCIDO') {
+            // Vencidas: em aberto e com vencimento antes de hoje (qualquer período)
+            where.status = { in: ['PENDENTE', 'PARCIALMENTE_PAGO', 'VENCIDO'] };
+            where.data_vencimento = { lt: hoje };
+        } else if (status === 'ABERTO') {
+            where.status = { in: ['PENDENTE', 'PARCIALMENTE_PAGO', 'VENCIDO'] };
+        } else if (status && status !== 'TODOS') {
             where.status = status;
             
             if (startDate && endDate) {
@@ -289,6 +325,11 @@ export const listarContasReceber = async (req, res) => {
             }
         }
 
+        // Contas antigas sem o número do pedido: liga pela descrição (evita lançar a venda de novo)
+        await vincularRecebiveisAntigos(id_tenant);
+        // Cartões que já caíram: baixa automática no vencimento
+        await financeiroService.baixarRecebiveisAutomaticos(id_tenant);
+
         // Sincroniza vendas do Caixa/PDV que ainda não tenham conta a receber criada
         try {
             const pedidosSemConta = await prisma.pedidos.findMany({
@@ -309,7 +350,6 @@ export const listarContasReceber = async (req, res) => {
             console.warn("⚠️ Aviso sincronização de pedidos no receber:", syncErr.message);
         }
 
-        console.log("🔍 QUERY ENVIADA AO BANCO (RECEBER):", JSON.stringify(where, null, 2));
 
         const contas = await prisma.financeiro_contas_receber.findMany({
             where,
@@ -334,7 +374,6 @@ export const listarContasReceber = async (req, res) => {
             orderBy: { data_vencimento: 'asc' }
         });
 
-        console.log("✅ RESULTADO DO BANCO (RECEBER):", contas.length, "contas.");
 
         const contasFormatadas = contas.map(c => {
             const isOrigemCaixa = Boolean(
@@ -351,6 +390,7 @@ export const listarContasReceber = async (req, res) => {
 
             return {
                 ...c,
+                ...situacao(c, hoje),
                 categoria: c.financeiro_categorias,
                 origem_caixa: isOrigemCaixa,
                 id_caixa_pdv: idCaixa,
@@ -414,10 +454,8 @@ export const getContaReceberById = async (req, res) => {
 export const listarCategorias = async (req, res) => {
     try {
         const categorias = await prisma.financeiro_categorias.findMany({
-            where: { 
-                ativo: 1,
-                id_tenant: Number(req.tenantId)
-            }
+            where: { ativo: true, id_tenant: Number(req.tenantId) },
+            orderBy: [{ tipo: 'asc' }, { nome: 'asc' }]
         });
         res.json(categorias);
     } catch (error) {
@@ -427,12 +465,13 @@ export const listarCategorias = async (req, res) => {
 
 export const criarCategoria = async (req, res) => {
     try {
+        const nome = String(req.body?.nome || '').trim();
+        const tipo = req.body?.tipo === 'RECEITA' ? 'RECEITA' : 'DESPESA';
+        if (!nome) return res.status(400).json({ message: 'Informe o nome da categoria.' });
+        const existe = await prisma.financeiro_categorias.findFirst({ where: { id_tenant: Number(req.tenantId), nome, tipo } });
+        if (existe) return res.status(201).json(existe);
         const nova = await prisma.financeiro_categorias.create({
-            data: { 
-                ...req.body, 
-                ativo: 1,
-                id_tenant: Number(req.tenantId)
-            }
+            data: { nome, tipo, descricao: req.body?.descricao || null, ativo: true, id_tenant: Number(req.tenantId) }
         });
         res.status(201).json(nova);
     } catch (error) {
@@ -444,6 +483,7 @@ export const getDRE = async (req, res) => {
     try {
         const { startDate, endDate } = req.query;
         const id_tenant = Number(req.tenantId);
+        await financeiroService.baixarRecebiveisAutomaticos(id_tenant);
 
         // Define o início e fim do dia para a busca
         const start = new Date(`${startDate.split('T')[0]}T00:00:00.000Z`);
@@ -457,7 +497,7 @@ export const getDRE = async (req, res) => {
                 status: 'PAGO', 
                 data_liquidacao: { gte: start, lte: end } // 🟢 CORRIGIDO AQUI
             },
-            _sum: { valor_recebido: true, valor_total: true } // 🟢 CORRIGIDO AQUI (se usar valor_pago na base, ajuste para valor_recebido conforme seu log)
+            _sum: { valor_recebido: true, valor_total: true }
         });
 
         // 2. Busca todas as Despesas (Saídas) PAGAS agrupadas por categoria
@@ -480,19 +520,21 @@ export const getDRE = async (req, res) => {
         let totalDespesas = 0;
 
         // 4. Monta o DRE cruzando os valores com os nomes das categorias
-        const detalhamento = categorias.map(cat => {
-            const rec = receitas.find(r => r.id_categoria === cat.id_categoria);
-            const desp = despesas.find(d => d.id_categoria === cat.id_categoria);
-            
-            // Pega o valor_pago (ou valor_total como fallback)
-            const valorReceita = rec ? Number(rec._sum.valor_pago || rec._sum.valor_total || 0) : 0;
-            const valorDespesa = desp ? Number(desp._sum.valor_pago || desp._sum.valor_total || 0) : 0;
+        // Contas sem categoria aparecem numa linha própria
+        const linhas = [...categorias.map(c => ({ id: c.id, nome: c.nome })), { id: null, nome: 'Sem categoria' }];
+        const detalhamento = linhas.map(cat => {
+            const rec = receitas.find(r => r.id_categoria === cat.id);
+            const desp = despesas.find(d => d.id_categoria === cat.id);
+
+            // Vendas que nasceram pagas podem ter valor_recebido zerado: usa o total
+            const valorReceita = rec ? Number(rec._sum.valor_recebido || 0) || Number(rec._sum.valor_total || 0) : 0;
+            const valorDespesa = desp ? Number(desp._sum.valor_pago || 0) || Number(desp._sum.valor_total || 0) : 0;
             
             receitaBruta += valorReceita;
             totalDespesas += valorDespesa;
 
             return {
-                id_categoria: cat.id_categoria,
+                id_categoria: cat.id ?? 'sem',
                 categoria: cat.nome,
                 receitas: valorReceita,
                 despesas: valorDespesa,
