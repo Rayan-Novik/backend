@@ -16,6 +16,7 @@ const MAX_ANUNCIOS = 50;
 const TIPOS = ['banner', 'card', 'popup'];
 const CORES = ['olho', 'arara', 'anil', 'papel', 'ok', 'erro'];
 const ESTILOS_BOTAO = ['primario', 'secundario'];
+const ANIMACOES = ['nenhuma', 'palavras', 'carimbo', 'lado', 'subir', 'quique', 'letreiro'];
 
 // Só a loja master gerencia os anúncios
 export const somenteMaster = (req, res, next) => {
@@ -67,6 +68,7 @@ const limpar = (entrada, existente = {}) => {
         imagem_url: linkSeguro(entrada.imagem_url),
         tipo,
         cor,
+        animacao: ANIMACOES.includes(entrada.animacao) ? entrada.animacao : 'nenhuma',
         botoes,
         planos,
         inicio: dataOuNull(entrada.inicio),
