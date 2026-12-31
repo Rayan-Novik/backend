@@ -2,6 +2,7 @@ import prisma from '../../config/prisma.js';
 import { decrypt as decryptUserField } from '../../services/cryptoService.js';
 import { getTenantId } from '../../modules/fiscal/shared/tenantHelper.js';
 import { NFeService } from '../../modules/fiscal/services/NFeService.js';
+import { NFSeService, ErroNFSe } from '../../modules/fiscal/nfse/NFSeService.js';
 import { lerXmlCompra, conferirNotaCompra, sugerirVinculos } from '../../modules/fiscal/entrada/entradaXml.js';
 
 const extractXmlTag = (xml, tag) => {
@@ -158,6 +159,35 @@ export const emitirNotaSaida = async (req, res) => {
             return res.status(404).json({ message: 'Nota fiscal não encontrada.' });
         }
 
+        // Nota de serviço: vai para a NFS-e Nacional (Sefin), nunca como NF-e modelo 55
+        if (notaLocal.tipo_nota === 'NFSE') {
+            if (!notaLocal.id_pedido) {
+                return res.status(400).json({ message: 'Para NFS-e sem pedido, use Fiscal > Notas de Serviço.' });
+            }
+            try {
+                const r = await NFSeService.emitir(tenant_id, { id_pedido: notaLocal.id_pedido }, { idNotaLegada: notaLocal.id_nota });
+                const n = r.nota;
+                const notaAtualizada = await prisma.notas_fiscais.update({
+                    where: { id_nota: notaLocal.id_nota },
+                    data: {
+                        status: n.status === 'SEM_RESPOSTA' ? 'PROCESSANDO' : n.status,
+                        motivo_status: String(n.motivo || '').slice(0, 255),
+                        numero_nota: n.numero_nfse ? Number(n.numero_nfse) : n.numero,
+                        chave_acesso: n.chave_acesso || undefined,
+                        xml_gerado: n.xml_nfse || n.xml_dps || null,
+                    },
+                    include: { itens: true },
+                });
+                const mensagem = r.ja_existia
+                    ? 'Este pedido já tem uma NFS-e. Veja em Fiscal > Notas de Serviço.'
+                    : n.status === 'AUTORIZADA' ? 'NFS-e autorizada pela Receita!' : (n.motivo || 'NFS-e processada');
+                return res.status(200).json({ message: mensagem, nota: notaAtualizada, nfse: { id: n.id, status: n.status, chave_acesso: n.chave_acesso, numero_nfse: n.numero_nfse } });
+            } catch (e) {
+                if (e instanceof ErroNFSe || e.status) return res.status(e.status || 422).json({ message: e.message });
+                throw e;
+            }
+        }
+
         const estab = await prisma.fiscal_estabelecimentos.findFirst({
             where: { tenant_id },
             include: { empresa: true }
@@ -172,7 +202,7 @@ export const emitirNotaSaida = async (req, res) => {
             where: { tenant_id, modelo: modeloAlvo }
         });
         if (!cenario) {
-            cenario = await prisma.fiscal_cenarios_fiscais.findFirst({ where: { tenant_id } });
+            cenario = await prisma.fiscal_cenarios_fiscais.findFirst({ where: { tenant_id, modelo: { in: ['55', '65'] } } });
         }
         if (!cenario) {
             return res.status(400).json({ message: 'Cadastre ao menos um Cenário Fiscal (Natureza de Operação) antes de emitir.' });
@@ -230,7 +260,7 @@ export const emitirNotaSaida = async (req, res) => {
             cenario_id: cenario.id,
             destinatario_id: destinatarioId,
             itens: itensPayload,
-            ambiente: 2,
+            // ambiente: o da Configuração Fiscal da loja (resolvido no NFeService)
             id_pedido: notaLocal.id_pedido ? Number(notaLocal.id_pedido) : undefined
         });
 

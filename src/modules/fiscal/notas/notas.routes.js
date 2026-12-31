@@ -13,8 +13,130 @@ import { assinarXml } from './nfe-signer.js';
 import { enviarSefaz } from './sefaz-client.js';
 import { fiscalEvents } from '../shared/events.js';
 import { getTenantId } from '../shared/tenantHelper.js';
+import { ambienteDaLoja } from '../shared/ambiente.js';
+import { prazoCancelamento, explicarRejeicao, CCE_NAO_CORRIGE } from './orientacao.js';
+import {
+  TIPOS_CREDITO_DEBITO, TIPOS_SO_COM_CONTADOR, ErroCreditoDebito,
+  conferirCreditoDebito, emitirCreditoDebito, creditadoAte, notasLigadas
+} from '../services/CreditoDebitoService.js';
+
+// Lê o retorno da SEFAZ: a nota só está autorizada com cStat 100 (ou 150, fora do prazo) no protNFe
+function lerRetornoSefaz(resp) {
+  const xml = String(resp?.data || '');
+  const prot = xml.match(/<protNFe[\s\S]*?<\/protNFe>/)?.[0] || '';
+  const fonte = prot || xml;
+  const cStat = fonte.match(/<cStat>(\d+)<\/cStat>/)?.[1] || null;
+  const xMotivo = fonte.match(/<xMotivo>([^<]*)<\/xMotivo>/)?.[1] || (resp?.status ? `Resposta HTTP ${resp.status}` : 'Sem resposta da SEFAZ');
+  const nProt = prot.match(/<nProt>(\d+)<\/nProt>/)?.[1] || null;
+  return { autorizada: !!prot && ['100', '150'].includes(cStat), cStat, xMotivo, nProt, prot };
+}
+
+// Devolução, complementar e ajuste ainda usam o montador antigo (nfe-builder.js), que não passa no leiaute
+// atual da SEFAZ. Até migrarem para o adaptador oficial, só rodam em homologação (teste).
+async function bloquearEmProducao(tenant_id, res, tipo) {
+  if (await ambienteDaLoja(tenant_id) === 1) {
+    res.status(409).json({ error: `A emissão de nota de ${tipo} por esta tela ainda não está liberada para produção. Fale com o suporte da Azun para emitir esta nota.` });
+    return true;
+  }
+  return false;
+}
 
 export const notasRouter = Router();
+
+// Nota da loja de quem está logado (nunca de outra loja)
+const notaDaLoja = (req, id) => prisma.fiscal_notas.findFirst({ where: { id: String(id), tenant_id: getTenantId(req) } });
+
+// ---------- Nota de crédito e de débito (Reforma Tributária, NT 2025.002) ----------
+notasRouter.get('/credito-debito/tipos', (req, res) => {
+  res.json({ tipos: TIPOS_CREDITO_DEBITO, so_com_contador: TIPOS_SO_COM_CONTADOR });
+});
+
+const resumoConferencia = (c) => ({
+  natureza: c.natureza,
+  codigo: c.codigo,
+  tipo: c.tipo.nome,
+  nota_original: { id: c.original.id, numero: c.original.numero, chave: c.original.chave_acesso, valor: Number(c.original.valor_total_nota) },
+  cliente: c.destinatario.razao_social,
+  itens: c.itens.map((i) => ({
+    numero_item_original: i.numero_item_original, descricao: i.produto.descricao, cfop: i.cfop,
+    quantidade: i.quantidade, valor: i.valor_total, ibs: i.tributacao.ibs.valor, cbs: i.tributacao.cbs.valor
+  })),
+  total: c.total,
+  avisos: c.avisos
+});
+
+notasRouter.post('/credito-debito/conferir', async (req, res) => {
+  try {
+    const c = await conferirCreditoDebito(getTenantId(req), req.body || {});
+    return res.json({ ok: true, ...resumoConferencia(c) });
+  } catch (e) {
+    return res.status(e instanceof ErroCreditoDebito ? e.status : 500).json({ error: e.message });
+  }
+});
+
+notasRouter.post('/credito-debito', async (req, res) => {
+  try {
+    const { apenas_salvar, ...dados } = req.body || {};
+    const r = await emitirCreditoDebito(getTenantId(req), dados);
+    if (r.status === 'REJEITADA') r.orientacao = explicarRejeicao(r.codigo_status, r.motivo);
+    return res.json(r);
+  } catch (e) {
+    return res.status(e instanceof ErroCreditoDebito ? e.status : 500).json({ error: e.message });
+  }
+});
+
+// Recusas da SEFAZ nos últimos 30 dias, com explicação simples (para evitar repetir o erro)
+notasRouter.get('/resumo-erros', async (req, res) => {
+  try {
+    const desde = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    const notas = await prisma.fiscal_notas.findMany({
+      where: { tenant_id: getTenantId(req), status: 'REJEITADA', data_emissao: { gte: desde } },
+      select: { codigo_status_sefaz: true, motivo_status_sefaz: true }
+    });
+    const grupos = new Map();
+    for (const n of notas) {
+      const chave = n.codigo_status_sefaz || 'sem-codigo';
+      const g = grupos.get(chave) || { codigo: n.codigo_status_sefaz, quantidade: 0, motivo: n.motivo_status_sefaz };
+      g.quantidade += 1;
+      grupos.set(chave, g);
+    }
+    const lista = [...grupos.values()]
+      .sort((a, b) => b.quantidade - a.quantidade)
+      .map((g) => ({ ...g, orientacao: explicarRejeicao(g.codigo, g.motivo) || { o_que_houve: 'A nota não foi montada.', como_resolver: String(g.motivo || '').slice(0, 300) } }));
+    return res.json({ desde, total: notas.length, erros: lista });
+  } catch (e) {
+    return res.status(500).json({ error: e.message });
+  }
+});
+
+// O que fazer com esta nota: corrigir sem cancelar, prazos e notas de crédito/débito já feitas
+notasRouter.get('/:id/opcoes', async (req, res) => {
+  try {
+    const nota = await notaDaLoja(req, req.params.id);
+    if (!nota) return res.status(404).json({ error: 'Nota não encontrada.' });
+    const tenantStr = getTenantId(req);
+    const autorizada = nota.status === 'AUTORIZADA';
+    const ehVenda = [1, 2].includes(Number(nota.finalidade));
+    const ligadas = nota.chave_acesso ? await notasLigadas(tenantStr, nota.chave_acesso) : [];
+    const creditado = nota.chave_acesso ? await creditadoAte(tenantStr, nota.chave_acesso) : 0;
+    return res.json({
+      id: nota.id,
+      modelo: nota.modelo,
+      status: nota.status,
+      finalidade: nota.finalidade,
+      valor: Number(nota.valor_total_nota),
+      prazo_cancelamento: autorizada ? prazoCancelamento(nota, await getTrueDate()) : null,
+      pode_credito_debito: autorizada && String(nota.modelo) === '55' && ehVenda && !!nota.destinatario_id,
+      pode_cce: autorizada && String(nota.modelo) === '55',
+      cce_nao_corrige: CCE_NAO_CORRIGE,
+      creditado,
+      notas_ligadas: ligadas,
+      orientacao: nota.status === 'REJEITADA' ? explicarRejeicao(nota.codigo_status_sefaz, nota.motivo_status_sefaz) : null
+    });
+  } catch (e) {
+    return res.status(500).json({ error: e.message });
+  }
+});
 
 notasRouter.get('/hora-oficial', async (req, res) => {
   try {
@@ -28,7 +150,7 @@ notasRouter.get('/hora-oficial', async (req, res) => {
 notasRouter.post('/:id/corrigir-data', async (req, res) => {
   try {
     const { id } = req.params;
-    const nota = await prisma.fiscal_notas.findUnique({ where: { id } });
+    const nota = await notaDaLoja(req, id);
     if (!nota) return res.status(404).json({ error: 'Nota não encontrada' });
 
     const { nova_data } = req.body;
@@ -161,7 +283,6 @@ notasRouter.post('/emitir', async (req, res) => {
       cenario_id,
       destinatario_id,
       itens,
-      ambiente = 2,
       modalidade_frete = 9,
       apenas_salvar,
       contingencia,
@@ -179,7 +300,8 @@ notasRouter.post('/emitir', async (req, res) => {
       cenario_id,
       destinatario_id,
       itens,
-      { modalidade_frete, ambiente, apenas_salvar, contingencia, forma_pagamento_id, id_pedido }
+      // ambiente: sempre o da Configuração Fiscal da loja (resolvido no NFeService)
+      { modalidade_frete, apenas_salvar, contingencia, forma_pagamento_id, id_pedido }
     );
 
     return res.json(result);
@@ -191,6 +313,7 @@ notasRouter.post('/emitir', async (req, res) => {
 notasRouter.post('/devolucao', async (req, res) => {
   try {
     const tenant_id = getTenantId(req);
+    if (await bloquearEmProducao(tenant_id, res, 'devolução')) return;
     const {
       estabelecimento_id,
       nota_original_id,
@@ -244,16 +367,16 @@ notasRouter.post('/devolucao', async (req, res) => {
       });
     }
 
-    const estabelecimento = await prisma.fiscal_estabelecimentos.findUnique({ where: { id: estabelecimento_id }, include: { empresa: true } });
+    const estabelecimento = await prisma.fiscal_estabelecimentos.findFirst({ where: { id: estabelecimento_id, tenant_id }, include: { empresa: true } });
     if (!estabelecimento) throw new Error('Estabelecimento não encontrado');
     const empresa = estabelecimento.empresa;
 
-    const cenario = await prisma.fiscal_cenarios_fiscais.findUnique({ where: { id: cenario_id } });
+    const cenario = await prisma.fiscal_cenarios_fiscais.findFirst({ where: { id: cenario_id, tenant_id } });
     if (!cenario) throw new Error('Cenário fiscal não encontrado');
     if (cenario.finalidade !== 4) throw new Error('O cenário fiscal informado não é de devolução (finalidade != 4).');
 
     if (!notaOriginal.destinatario_id) throw new Error('A nota original não possui destinatário atrelado.');
-    const destinatario = await prisma.fiscal_destinatarios.findUnique({ where: { id: notaOriginal.destinatario_id } });
+    const destinatario = await prisma.fiscal_destinatarios.findFirst({ where: { id: notaOriginal.destinatario_id, tenant_id } });
     if (!destinatario) throw new Error('Destinatário não encontrado');
 
     const certificadoAtivo = await prisma.fiscal_certificados.findFirst({ where: { estabelecimento_id, ativo: true } });
@@ -408,13 +531,18 @@ notasRouter.post('/devolucao', async (req, res) => {
     const soapEnvelope = `<?xml version="1.0" encoding="utf-8"?><soap12:Envelope xmlns:soap12="http://www.w3.org/2003/05/soap-envelope"><soap12:Body><nfeDadosMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeAutorizacao4"><enviNFe versao="4.00" xmlns="http://www.portalfiscal.inf.br/nfe"><idLote>1</idLote><indSinc>1</indSinc>${cleanXml}</enviNFe></nfeDadosMsg></soap12:Body></soap12:Envelope>`;
 
     try {
-      await enviarSefaz(soapEnvelope, wsdlUrl, pfxBuffer, senhaStr);
+      const ret = lerRetornoSefaz(await enviarSefaz(soapEnvelope, wsdlUrl, pfxBuffer, senhaStr));
+      if (!ret.autorizada) {
+        await prisma.fiscal_notas.update({ where: { id: notaFiscal.id }, data: { status: 'REJEITADA', codigo_status_sefaz: ret.cStat, motivo_status_sefaz: ret.xMotivo } });
+        return res.status(422).json({ error: 'Rejeitada pela Sefaz', motivo: ret.xMotivo, codigo: ret.cStat, numero: numeroGerado });
+      }
       await prisma.fiscal_notas.update({
         where: { id: notaFiscal.id },
         data: {
           status: 'AUTORIZADA',
-          codigo_status_sefaz: '100',
-          motivo_status_sefaz: 'Autorizado o uso da NF-e',
+          codigo_status_sefaz: ret.cStat,
+          motivo_status_sefaz: ret.xMotivo,
+          protocolo_autorizacao: ret.nProt,
           xml_autorizado: xmlAssinado
         }
       });
@@ -444,25 +572,26 @@ notasRouter.post('/devolucao', async (req, res) => {
 notasRouter.post('/complementar', async (req, res) => {
   try {
     const tenant_id = getTenantId(req);
+    if (await bloquearEmProducao(tenant_id, res, 'complemento')) return;
     const { estabelecimento_id, nota_original_id, cenario_id, itens } = req.body;
     if (!estabelecimento_id || !nota_original_id || !cenario_id || !itens || !itens.length) {
       return res.status(400).json({ error: 'Parâmetros obrigatórios faltando' });
     }
 
-    const notaOriginal = await prisma.fiscal_notas.findUnique({ where: { id: nota_original_id } });
+    const notaOriginal = await prisma.fiscal_notas.findFirst({ where: { id: nota_original_id, tenant_id } });
     if (!notaOriginal) throw new Error('Nota original não encontrada');
     if (notaOriginal.status !== 'AUTORIZADA') throw new Error('Só é possível emitir nota complementar de nota AUTORIZADA');
 
-    const estabelecimento = await prisma.fiscal_estabelecimentos.findUnique({ where: { id: estabelecimento_id }, include: { empresa: true } });
+    const estabelecimento = await prisma.fiscal_estabelecimentos.findFirst({ where: { id: estabelecimento_id, tenant_id }, include: { empresa: true } });
     if (!estabelecimento) throw new Error('Estabelecimento não encontrado');
     const empresa = estabelecimento.empresa;
 
-    const cenario = await prisma.fiscal_cenarios_fiscais.findUnique({ where: { id: cenario_id } });
+    const cenario = await prisma.fiscal_cenarios_fiscais.findFirst({ where: { id: cenario_id, tenant_id } });
     if (!cenario) throw new Error('Cenário fiscal não encontrado');
     if (cenario.finalidade !== 2) throw new Error('O cenário fiscal informado não é de nota complementar (finalidade != 2).');
 
     if (!notaOriginal.destinatario_id) throw new Error('A nota original não possui destinatário atrelado.');
-    const destinatario = await prisma.fiscal_destinatarios.findUnique({ where: { id: notaOriginal.destinatario_id } });
+    const destinatario = await prisma.fiscal_destinatarios.findFirst({ where: { id: notaOriginal.destinatario_id, tenant_id } });
     if (!destinatario) throw new Error('Destinatário não encontrado');
 
     const certificadoAtivo = await prisma.fiscal_certificados.findFirst({ where: { estabelecimento_id, ativo: true } });
@@ -617,10 +746,14 @@ notasRouter.post('/complementar', async (req, res) => {
     const soapEnvelope = `<?xml version="1.0" encoding="utf-8"?><soap12:Envelope xmlns:soap12="http://www.w3.org/2003/05/soap-envelope"><soap12:Body><nfeDadosMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeAutorizacao4"><enviNFe versao="4.00" xmlns="http://www.portalfiscal.inf.br/nfe"><idLote>1</idLote><indSinc>1</indSinc>${cleanXml}</enviNFe></nfeDadosMsg></soap12:Body></soap12:Envelope>`;
 
     try {
-      await enviarSefaz(soapEnvelope, wsdlUrl, pfxBuffer, senhaStr);
+      const ret = lerRetornoSefaz(await enviarSefaz(soapEnvelope, wsdlUrl, pfxBuffer, senhaStr));
+      if (!ret.autorizada) {
+        await prisma.fiscal_notas.update({ where: { id: notaFiscal.id }, data: { status: 'REJEITADA', codigo_status_sefaz: ret.cStat, motivo_status_sefaz: ret.xMotivo } });
+        return res.status(422).json({ error: 'Rejeitada pela Sefaz', motivo: ret.xMotivo, codigo: ret.cStat, numero: numeroGerado });
+      }
       await prisma.fiscal_notas.update({
         where: { id: notaFiscal.id },
-        data: { status: 'AUTORIZADA', codigo_status_sefaz: '100', motivo_status_sefaz: 'Autorizado o uso da NF-e', xml_autorizado: xmlAssinado }
+        data: { status: 'AUTORIZADA', codigo_status_sefaz: ret.cStat, motivo_status_sefaz: ret.xMotivo, protocolo_autorizacao: ret.nProt, xml_autorizado: xmlAssinado }
       });
       return res.json({ message: 'Nota Complementar Emitida', numero: numeroGerado, status: 'AUTORIZADA', id: notaFiscal.id });
     } catch (e) {
@@ -638,25 +771,26 @@ notasRouter.post('/complementar', async (req, res) => {
 notasRouter.post('/ajuste', async (req, res) => {
   try {
     const tenant_id = getTenantId(req);
+    if (await bloquearEmProducao(tenant_id, res, 'ajuste')) return;
     const { estabelecimento_id, nota_original_id, cenario_id, itens } = req.body;
     if (!estabelecimento_id || !nota_original_id || !cenario_id || !itens || !itens.length) {
       return res.status(400).json({ error: 'Parâmetros obrigatórios faltando' });
     }
 
-    const notaOriginal = await prisma.fiscal_notas.findUnique({ where: { id: nota_original_id } });
+    const notaOriginal = await prisma.fiscal_notas.findFirst({ where: { id: nota_original_id, tenant_id } });
     if (!notaOriginal) throw new Error('Nota original não encontrada');
     if (notaOriginal.status !== 'AUTORIZADA') throw new Error('Só é possível emitir nota de ajuste de nota AUTORIZADA');
 
-    const estabelecimento = await prisma.fiscal_estabelecimentos.findUnique({ where: { id: estabelecimento_id }, include: { empresa: true } });
+    const estabelecimento = await prisma.fiscal_estabelecimentos.findFirst({ where: { id: estabelecimento_id, tenant_id }, include: { empresa: true } });
     if (!estabelecimento) throw new Error('Estabelecimento não encontrado');
     const empresa = estabelecimento.empresa;
 
-    const cenario = await prisma.fiscal_cenarios_fiscais.findUnique({ where: { id: cenario_id } });
+    const cenario = await prisma.fiscal_cenarios_fiscais.findFirst({ where: { id: cenario_id, tenant_id } });
     if (!cenario) throw new Error('Cenário fiscal não encontrado');
     if (cenario.finalidade !== 3) throw new Error('O cenário fiscal informado não é de nota de ajuste (finalidade != 3).');
 
     if (!notaOriginal.destinatario_id) throw new Error('A nota original não possui destinatário atrelado.');
-    const destinatario = await prisma.fiscal_destinatarios.findUnique({ where: { id: notaOriginal.destinatario_id } });
+    const destinatario = await prisma.fiscal_destinatarios.findFirst({ where: { id: notaOriginal.destinatario_id, tenant_id } });
     if (!destinatario) throw new Error('Destinatário não encontrado');
 
     const certificadoAtivo = await prisma.fiscal_certificados.findFirst({ where: { estabelecimento_id, ativo: true } });
@@ -796,10 +930,14 @@ notasRouter.post('/ajuste', async (req, res) => {
     const soapEnvelope = `<?xml version="1.0" encoding="utf-8"?><soap12:Envelope xmlns:soap12="http://www.w3.org/2003/05/soap-envelope"><soap12:Body><nfeDadosMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeAutorizacao4"><enviNFe versao="4.00" xmlns="http://www.portalfiscal.inf.br/nfe"><idLote>1</idLote><indSinc>1</indSinc>${cleanXml}</enviNFe></nfeDadosMsg></soap12:Body></soap12:Envelope>`;
 
     try {
-      await enviarSefaz(soapEnvelope, wsdlUrl, pfxBuffer, senhaStr);
+      const ret = lerRetornoSefaz(await enviarSefaz(soapEnvelope, wsdlUrl, pfxBuffer, senhaStr));
+      if (!ret.autorizada) {
+        await prisma.fiscal_notas.update({ where: { id: notaFiscal.id }, data: { status: 'REJEITADA', codigo_status_sefaz: ret.cStat, motivo_status_sefaz: ret.xMotivo } });
+        return res.status(422).json({ error: 'Rejeitada pela Sefaz', motivo: ret.xMotivo, codigo: ret.cStat, numero: numeroGerado });
+      }
       await prisma.fiscal_notas.update({
         where: { id: notaFiscal.id },
-        data: { status: 'AUTORIZADA', codigo_status_sefaz: '100', motivo_status_sefaz: 'Autorizado o uso da NF-e', xml_autorizado: xmlAssinado }
+        data: { status: 'AUTORIZADA', codigo_status_sefaz: ret.cStat, motivo_status_sefaz: ret.xMotivo, protocolo_autorizacao: ret.nProt, xml_autorizado: xmlAssinado }
       });
       return res.json({ message: 'Nota de Ajuste Emitida', numero: numeroGerado, status: 'AUTORIZADA', id: notaFiscal.id });
     } catch (e) {
@@ -828,7 +966,7 @@ notasRouter.get('/:id/eventos', async (req, res) => {
 
 notasRouter.get('/:id/pdf', async (req, res) => {
   try {
-    const nota = await prisma.fiscal_notas.findUnique({ where: { id: req.params.id } });
+    const nota = await notaDaLoja(req, req.params.id);
     const xml = nota?.xml_autorizado || nota?.xml_assinado || nota?.xml_gerado;
     if (!nota || !xml) {
       return res.status(404).send('XML não encontrado para esta nota.');
@@ -857,7 +995,7 @@ notasRouter.get('/:id/pdf', async (req, res) => {
 
 notasRouter.get('/:id/xml', async (req, res) => {
   try {
-    const nota = await prisma.fiscal_notas.findUnique({ where: { id: req.params.id } });
+    const nota = await notaDaLoja(req, req.params.id);
     const xml = nota?.xml_autorizado || nota?.xml_assinado || nota?.xml_gerado;
     if (!nota || !xml) {
       return res.status(404).send('XML não encontrado para esta nota.');
@@ -877,6 +1015,11 @@ notasRouter.get('/:id/xml', async (req, res) => {
 notasRouter.post('/:id/corrigir-impostos', async (req, res) => {
   try {
     const { itens } = req.body;
+    const nota = await notaDaLoja(req, req.params.id);
+    if (!nota) return res.status(404).json({ error: 'Nota não encontrada' });
+    if (!Array.isArray(itens)) return res.status(400).json({ error: 'Informe os itens.' });
+    const idsDaNota = new Set((await prisma.fiscal_nota_itens.findMany({ where: { nota_id: nota.id, tenant_id: nota.tenant_id }, select: { id: true } })).map(i => String(i.id)));
+    if (itens.some(i => !idsDaNota.has(String(i.id)))) return res.status(400).json({ error: 'Há itens que não pertencem a esta nota.' });
     for (const item of itens) {
       const cst = item.ibs_cst || '000';
       const cClass = (item.cClassTrib && item.cClassTrib !== 'null' && item.cClassTrib !== 'undefined' && /^\d{6}$/.test(String(item.cClassTrib).trim()))
@@ -906,7 +1049,9 @@ notasRouter.post('/:id/corrigir-impostos', async (req, res) => {
 
 notasRouter.post('/:id/reenviar', async (req, res) => {
   try {
-    const result = await NFeService.reenviar(req.params.id);
+    const nota = await notaDaLoja(req, req.params.id);
+    if (!nota) return res.status(404).json({ error: 'Nota não encontrada' });
+    const result = await NFeService.reenviar(nota.id);
     return res.json(result);
   } catch (error) {
     return res.status(500).json({ error: error.message });
@@ -916,10 +1061,14 @@ notasRouter.post('/:id/reenviar', async (req, res) => {
 notasRouter.post('/:id/cancelar', async (req, res) => {
   try {
     const { justificativa } = req.body;
-    const nota = await prisma.fiscal_notas.findUnique({ where: { id: req.params.id } });
+    const nota = await notaDaLoja(req, req.params.id);
 
     if (!nota || !nota.chave_acesso || !nota.protocolo_autorizacao) {
       return res.status(400).json({ error: 'Nota inválida para cancelamento (sem chave ou protocolo).' });
+    }
+    const just = String(justificativa || '').trim();
+    if (just.length < 15 || just.length > 255) {
+      return res.status(400).json({ error: 'Escreva o motivo do cancelamento com 15 a 255 letras (regra da SEFAZ).' });
     }
 
     const result = await NFeEventosService.processarEvento(
@@ -942,7 +1091,7 @@ notasRouter.post('/:id/cancelar', async (req, res) => {
 notasRouter.post('/:id/cce', async (req, res) => {
   try {
     const { justificativa, sequencial } = req.body;
-    const nota = await prisma.fiscal_notas.findUnique({ where: { id: req.params.id } });
+    const nota = await notaDaLoja(req, req.params.id);
 
     if (!nota || !nota.chave_acesso) {
       return res.status(400).json({ error: 'Nota inválida para CC-e.' });

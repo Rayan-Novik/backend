@@ -56,6 +56,7 @@ import {
 import { protect } from '../middlewares/authMiddleware.js';
 // 🟢 Importando a nossa catraca inteligente
 import { requirePermission } from '../middlewares/permissionMiddleware.js';
+import { opcoesNotaVenda, emitirNotaVenda, clientesDaNota, pdfNotaVenda } from '../controllers/vendaslocais/notaDaVendaController.js';
 
 import { obterVendaAbertaCaixa, salvarVendaAbertaCaixa, obterVendaAbertaWeb, salvarVendaAbertaWeb } from '../controllers/vendaslocais/pdvVendaAbertaController.js';
 import { buscarClientesCaixa, crediarioClienteCaixa, verificarCrediarioCaixa, receberCrediarioCaixa, buscarClientesWeb, crediarioClienteWeb, verificarCrediarioWeb, receberCrediarioWeb } from '../controllers/vendaslocais/pdvClientesController.js';
@@ -73,6 +74,11 @@ router.post('/fechar', protect, requirePermission('PDV_ACCESS'), fecharCaixa);
 router.post('/venda', protect, requirePermission('PDV_ACCESS'), registrarVendaPDV);
 router.post('/venda/cancelar', protect, requirePermission('PDV_ACCESS'), cancelarVendaPDV);
 router.post('/venda/:id_pedido/emitir-fiscal', protect, requirePermission('PDV_ACCESS'), emitirNotaDeVendaPDV);
+// Nota da venda: NFC-e, NF-e ou NFS-e (PDV web e Gestor)
+router.get('/venda/:id_pedido/notas', protect, requirePermission('PDV_ACCESS'), opcoesNotaVenda);
+router.post('/venda/:id_pedido/nota', protect, requirePermission('PDV_ACCESS'), emitirNotaVenda);
+router.get('/notas/clientes', protect, requirePermission('PDV_ACCESS'), clientesDaNota);
+router.get('/notas/:id/pdf', protect, requirePermission('PDV_ACCESS'), pdfNotaVenda);
 router.get('/vendas', protect, requirePermission('PDV_ACCESS'), getHistoricoVendas);
 
 // 🟢 NOVA ROTA: RECEBER RESTANTE DO PEDIDO NO BALCÃO (Sinal Online + Restante Local)

@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { ambienteDaLoja } from '../shared/ambiente.js';
 import forge from 'node-forge';
 import prisma from '../../../config/prisma.js';
 import { assinarXml } from './nfe-signer.js';
@@ -159,10 +160,10 @@ eventosRouter.post('/inutilizacao', async (req, res) => {
     });
     if (notasEmitidasNoIntervalo) return res.status(400).json({ error: 'Conflito de Numeração: Existe nota já emitida neste intervalo.' });
 
-    const estabelecimento = await prisma.fiscal_estabelecimentos.findUnique({ where: { id: estabelecimento_id }, include: { empresa: true } });
+    const estabelecimento = await prisma.fiscal_estabelecimentos.findFirst({ where: { id: estabelecimento_id, tenant_id }, include: { empresa: true } });
     if (!estabelecimento) throw new Error('Estabelecimento não encontrado');
 
-    const serie = await prisma.fiscal_series.findFirst({ where: { id: serie_id } });
+    const serie = await prisma.fiscal_series.findFirst({ where: { id: serie_id, tenant_id, estabelecimento_id } });
     if (!serie) throw new Error('Série não encontrada');
 
     const creds = await getSefazCredentials(estabelecimento_id);
@@ -171,7 +172,7 @@ eventosRouter.post('/inutilizacao', async (req, res) => {
     const assinado = assinarXml(xml, creds.privateKeyPem, creds.certPem, idInut, 'infInut');
 
     const uf = estabelecimento.uf || estabelecimento.empresa.uf;
-    const ambiente = 2;
+    const ambiente = await ambienteDaLoja(tenant_id);
     const url = getSefazUrl(uf, ambiente, 'NfeInutilizacao');
     const s = await transmitirEvento(assinado, url, 'http://www.portalfiscal.inf.br/nfe/wsdl/NFeInutilizacao4', creds);
 

@@ -1,5 +1,16 @@
 import sharedPrisma from '../config/prisma.js';
+import { modulosAtivosDaLoja, limparCacheModulos } from '../services/planoModulosService.js';
 const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
+
+// GET /ativos: módulos que a loja pode usar agora (plano da loja + manutenção global)
+export const getModulosAtivos = async (req, res) => {
+    try {
+        res.json(await modulosAtivosDaLoja(req.user.id_tenant));
+    } catch (error) {
+        console.error('Erro ao calcular módulos ativos:', error);
+        res.status(500).json({ message: 'Erro ao buscar os módulos da loja.' });
+    }
+};
 
 // GET: Retorna todos os módulos configurados para a loja (tenant) atual
 export const getModulos = async (req, res) => {
@@ -51,6 +62,7 @@ export const updateModulos = async (req, res) => {
         });
 
         await prisma.$transaction(operacoesDb);
+        limparCacheModulos();
 
         res.json({ message: 'Módulos atualizados com sucesso.' });
     } catch (error) {

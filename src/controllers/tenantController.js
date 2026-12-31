@@ -1,6 +1,7 @@
 import sharedPrisma from '../config/prisma.js';
 import bcrypt from 'bcryptjs';
 import ConfiguracaoModel from '../models/configuracaoModel.js'; 
+import { lerModulosDosPlanos, gravarModulosDoPlano, limparCacheModulos } from '../services/planoModulosService.js';
 
 const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
@@ -8,6 +9,7 @@ export const registerTenant = async (req, res, next) => {
     try {
         const { 
             nome_fantasia, razao_social, documento, telefone_contato, email, senha, plano,
+            codigo_revendedor,
             appearance, 
             gateway,
             loja_dados 
@@ -78,6 +80,17 @@ export const registerTenant = async (req, res, next) => {
                 role: 'PROPRIETÁRIO' // 🟢 Força o status de Dono Universal
             }
         });
+
+        // Loja que veio pelo link de indicação de um revendedor aprovado
+        if (codigo_revendedor) {
+            try {
+                const rev = await prisma.revendedores.findUnique({ where: { codigo: String(codigo_revendedor).trim().toUpperCase().slice(0, 20) } });
+                if (rev && rev.status === 'APROVADO' && rev.ativo) {
+                    await prisma.tenants.update({ where: { id: novoTenant.id }, data: { id_revendedor: rev.id } });
+                    console.log(`Loja ${novoTenant.id} ligada ao revendedor ${rev.nome} pelo link de indicação`);
+                }
+            } catch (e) { console.error('Erro ao ligar a loja ao revendedor:', e.message); }
+        }
 
         // 2. SALVAR AS CONFIGURAÇÕES DE APARÊNCIA DA LOJA
         if (appearance) {
@@ -258,12 +271,18 @@ export const deleteTenant = async (req, res) => {
     }
 };
 
+// Junta a lista de módulos (coluna `modulos`) em cada plano
+const comModulos = async (planos) => {
+    const mapa = await lerModulosDosPlanos().catch(() => ({}));
+    return planos.map(p => ({ ...p, modulos: mapa[p.id] ?? null }));
+};
+
 export const getAllPlanos = async (req, res) => {
     try {
         const planos = await prisma.planos.findMany({
             orderBy: { preco_mensal: 'asc' }
         });
-        res.status(200).json(planos);
+        res.status(200).json(await comModulos(planos));
     } catch (error) {
         console.error('Erro ao buscar planos:', error);
         res.status(500).json({ message: 'Erro ao listar os planos.' });
@@ -274,7 +293,7 @@ export const createPlano = async (req, res) => {
     if (req.tenantId !== 1) return res.status(403).json({ message: 'Acesso negado.' });
     
     try {
-        const { nome, preco_mensal, dias_teste, limite_produtos, limite_usuarios, limite_caixas, destaque, ativo, descricao } = req.body;
+        const { nome, preco_mensal, dias_teste, limite_produtos, limite_usuarios, limite_caixas, destaque, ativo, descricao, modulos } = req.body;
 
         const novoPlano = await prisma.planos.create({
             data: {
@@ -290,7 +309,8 @@ export const createPlano = async (req, res) => {
             }
         });
         
-        res.status(201).json(novoPlano);
+        const modulosSalvos = modulos !== undefined ? await gravarModulosDoPlano(novoPlano.id, modulos) : null;
+        res.status(201).json({ ...novoPlano, modulos: modulosSalvos });
     } catch (error) {
         console.error('Erro ao criar plano:', error);
         res.status(500).json({ message: 'Erro ao criar plano.' });
@@ -302,7 +322,7 @@ export const updatePlano = async (req, res) => {
 
     try {
         const id = parseInt(req.params.id, 10);
-        const { nome, preco_mensal, dias_teste, limite_produtos, limite_usuarios, limite_caixas, destaque, ativo, descricao } = req.body;
+        const { nome, preco_mensal, dias_teste, limite_produtos, limite_usuarios, limite_caixas, destaque, ativo, descricao, modulos } = req.body;
 
         // 1. Pega os dados antigos do plano ANTES de atualizar
         const planoAntigo = await prisma.planos.findUnique({ where: { id } });
@@ -327,6 +347,10 @@ export const updatePlano = async (req, res) => {
             where: { id },
             data: dadosAtualizados
         });
+
+        // Módulos incluídos no plano (as lojas passam a ver a mudança em até 30s)
+        if (modulos !== undefined) planoAtualizado.modulos = await gravarModulosDoPlano(id, modulos);
+        limparCacheModulos();
 
         // Atualiza limite de caixas nas lojas com esse plano se especificado
         if (limite_caixas !== undefined && planoAntigo.nome) {
@@ -382,7 +406,8 @@ export const deletePlano = async (req, res) => {
         await prisma.planos.delete({
             where: { id }
         });
-        
+        limparCacheModulos();
+
         res.status(200).json({ message: 'Plano deletado com sucesso.' });
     } catch (error) {
         console.error('Erro ao deletar plano:', error);
@@ -396,7 +421,7 @@ export const getPlanosPublicos = async (req, res) => {
             where: { ativo: true },
             orderBy: { preco_mensal: 'asc' } 
         });
-        res.status(200).json(planosAtivos);
+        res.status(200).json(await comModulos(planosAtivos));
     } catch (error) {
         console.error('Erro ao buscar planos públicos:', error);
         res.status(500).json({ message: 'Erro ao carregar os planos disponíveis.' });

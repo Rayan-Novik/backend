@@ -259,9 +259,26 @@ try {
 
         $stdIde->cDV = ''; // Calculado
         $stdIde->tpAmb = $config['tpAmb'];
-        $stdIde->finNFe = $payload['cenario']['finalidade']; // 1 normal, 4 devolução
+        $stdIde->finNFe = $payload['cenario']['finalidade']; // 1 normal, 4 devolução, 5 crédito, 6 débito
         $stdIde->indFinal = 1; // Consumidor final
         $stdIde->indPres = 1; // Presencial
+        // Reforma Tributária (NT 2025.002): nota de crédito (5) é de entrada e leva o tipo (tpNFCredito);
+        // nota de débito (6) é de saída e leva o tipo (tpNFDebito). Só IBS/CBS, sem cobrança.
+        $finCD = (int)$stdIde->finNFe;
+        $ehCreditoDebito = in_array($finCD, [5, 6]);
+        if ($ehCreditoDebito) {
+            if ($modelo == '65') {
+                throw new \Exception('Nota de crédito ou de débito só pode ser NF-e (modelo 55).');
+            }
+            $codCD = str_pad(preg_replace('/\D/', '', (string)($payload['tipo_credito_debito'] ?? '')), 2, '0', STR_PAD_LEFT);
+            if ($codCD === '00') {
+                throw new \Exception('Informe o tipo da nota de crédito ou de débito.');
+            }
+            if ($finCD === 5) { $stdIde->tpNF = 0; $stdIde->tpNFCredito = $codCD; }
+            else { $stdIde->tpNF = 1; $stdIde->tpNFDebito = $codCD; }
+            $stdIde->indPres = 0; // não se aplica
+            if (isset($payload['ind_final'])) $stdIde->indFinal = (int)$payload['ind_final'];
+        }
         
         if ($modelo == '65') {
             $stdIde->idDest = 1; // Sempre interna
@@ -287,7 +304,14 @@ try {
         $stdEmit->xNome = substr($payload['empresa']['razao_social'], 0, 60);
         $stdEmit->CNPJ = preg_replace('/[^0-9]/', '', $payload['estabelecimento']['cnpj']);
         $stdEmit->IE = !empty($payload['estabelecimento']['ie']) ? preg_replace('/[^0-9ISENTOisento]/', '', $payload['estabelecimento']['ie']) : (!empty($payload['empresa']['ie']) ? preg_replace('/[^0-9ISENTOisento]/', '', $payload['empresa']['ie']) : 'ISENTO');
-        $stdEmit->CRT = 1; // Simples Nacional (pegar do banco futuramente)
+        // CRT pelo regime da empresa: 1 Simples, 2 Simples com excesso de sublimite, 3 Regime normal
+        $regimeEmp = strtoupper((string)($payload['empresa']['crt'] ?? 'SIMPLES_NACIONAL'));
+        $crtMapa = ['SIMPLES_NACIONAL' => 1, '1' => 1, 'SIMPLES_EXCESSO' => 2, '2' => 2, 'REGIME_NORMAL' => 3, 'LUCRO_PRESUMIDO' => 3, 'LUCRO_REAL' => 3, '3' => 3];
+        $stdEmit->CRT = $crtMapa[$regimeEmp] ?? 1;
+        $crtEmitente = $stdEmit->CRT;
+        $somaDesc = 0; $somaBC = 0; $somaICMS = 0; $somaBCST = 0; $somaST = 0;
+        $fmt = function ($v) { return number_format((float)$v, 2, '.', ''); };
+        $fmt4 = function ($v) { return number_format((float)$v, 4, '.', ''); };
         $nfe->tagemit($stdEmit);
         
         $stdEnderEmit = new \stdClass();
@@ -368,6 +392,12 @@ try {
             $stdDet->qCom = $item['quantidade'];
             $stdDet->vUnCom = $item['valor_unitario'];
             $stdDet->vProd = $item['valor_total'];
+            // Desconto do item (a soma vai para o vDesc do total)
+            $vDescItem = round((float)($item['valor_desconto'] ?? 0), 2);
+            if ($vDescItem > 0) {
+                $stdDet->vDesc = $fmt($vDescItem);
+            }
+            $somaDesc += $vDescItem;
               if (isset($item['valor_frete']) && $item['valor_frete'] > 0) {
                   $stdDet->vFrete = $item['valor_frete'];
               }
@@ -377,23 +407,88 @@ try {
             $stdDet->vUnTrib = $item['valor_unitario'];
             $stdDet->indTot = 1; // Compoe total
             $nfe->tagprod($stdDet);
+
+            // Nota de crédito/débito: item que aponta para o item da nota original
+            if ($ehCreditoDebito && !empty($item['dfe_referenciado']['chave'])) {
+                $stdRefIt = new \stdClass();
+                $stdRefIt->item = $item['numero_item'];
+                $stdRefIt->chaveAcesso = $item['dfe_referenciado']['chave'];
+                if (!empty($item['dfe_referenciado']['n_item'])) $stdRefIt->nItem = (int)$item['dfe_referenciado']['n_item'];
+                $nfe->tagDFeReferenciado($stdRefIt);
+            }
             
             // Impostos
             $stdImposto = new \stdClass();
             $stdImposto->item = $item['numero_item'];
             $nfe->tagimposto($stdImposto);
             
-            // ICMS (SN)
-            if (isset($item['tributacao']['icms']['cst_csosn'])) {
-                $stdIcms = new \stdClass();
-                $stdIcms->item = $item['numero_item'];
-                $stdIcms->orig = $item['produto']['origem'] ?? 0;
-                $stdIcms->CSOSN = $item['tributacao']['icms']['cst_csosn'];
-                
-                // Exemplo bsico para CSOSN 102, 103, 300, 400
-                if (in_array($stdIcms->CSOSN, ['102', '103', '300', '400'])) {
-                    $nfe->tagICMSSN($stdIcms);
+            // ICMS: obrigatório para mercadoria. Simples (CRT 1/2) usa CSOSN; regime normal (CRT 3) usa CST.
+            // Nota de crédito/débito (5/6) leva só o IBS/CBS (NT 2025.002, regra B25-80).
+            if (!$ehCreditoDebito) {
+            $icmsIt = $item['tributacao']['icms'] ?? [];
+            $stIt = $item['tributacao']['icms_st'] ?? [];
+            $codIcms = trim((string)($icmsIt['cst_csosn'] ?? ''));
+            if ($codIcms === '') {
+                $codIcms = ($crtEmitente == 3) ? '00' : '102';
+            }
+            $nomeProd = $item['produto']['descricao'] ?? 'produto';
+            $stdIcms = new \stdClass();
+            $stdIcms->item = $item['numero_item'];
+            $stdIcms->orig = $item['produto']['origem'] ?? 0;
+            $temSt = isset($stIt['valor']) && (float)$stIt['valor'] > 0;
+            if ($crtEmitente != 3) {
+                if (!in_array($codIcms, ['101', '102', '103', '201', '202', '203', '300', '400', '500', '900'])) {
+                    throw new \Exception("O produto \"{$nomeProd}\" está com o ICMS \"{$codIcms}\", que não serve para empresa do Simples. Use um CSOSN (ex.: 102, ou 500 para produto com substituição tributária) em Fiscal > Impostos dos Produtos.");
                 }
+                $stdIcms->CSOSN = $codIcms;
+                if (in_array($codIcms, ['101', '201'])) {
+                    $stdIcms->pCredSN = $fmt4($icmsIt['aliquota_credito'] ?? 0);
+                    $stdIcms->vCredICMSSN = $fmt($icmsIt['valor_credito'] ?? 0);
+                }
+                if (in_array($codIcms, ['201', '202', '203'])) {
+                    $stdIcms->modBCST = 4; // margem de valor agregado (MVA)
+                    $stdIcms->pMVAST = $fmt4($stIt['mva'] ?? 0);
+                    $stdIcms->vBCST = $fmt($stIt['base'] ?? 0);
+                    $stdIcms->pICMSST = $fmt4($stIt['aliquota'] ?? 0);
+                    $stdIcms->vICMSST = $fmt($stIt['valor'] ?? 0);
+                    $somaBCST += (float)($stIt['base'] ?? 0);
+                    $somaST += (float)($stIt['valor'] ?? 0);
+                }
+                if ($codIcms === '900') {
+                    $stdIcms->modBC = 3;
+                    $stdIcms->vBC = $fmt($icmsIt['base'] ?? 0);
+                    $stdIcms->pICMS = $fmt4($icmsIt['aliquota'] ?? 0);
+                    $stdIcms->vICMS = $fmt($icmsIt['valor'] ?? 0);
+                    $somaBC += (float)($icmsIt['base'] ?? 0);
+                    $somaICMS += (float)($icmsIt['valor'] ?? 0);
+                }
+                // CSOSN 500 (ST já retida antes): os campos do ST retido são opcionais
+                $nfe->tagICMSSN($stdIcms);
+            } else {
+                if (!in_array($codIcms, ['00', '10', '20', '30', '40', '41', '50', '60', '70', '90'])) {
+                    throw new \Exception("O produto \"{$nomeProd}\" está com o ICMS \"{$codIcms}\", que não serve para empresa do regime normal. Use um CST do ICMS (ex.: 00, ou 60 para produto com substituição tributária) em Fiscal > Impostos dos Produtos.");
+                }
+                $stdIcms->CST = $codIcms;
+                if (in_array($codIcms, ['00', '10', '20', '70', '90'])) {
+                    $stdIcms->modBC = 3; // valor da operação
+                    if (in_array($codIcms, ['20', '70'])) $stdIcms->pRedBC = $fmt4($icmsIt['reducao_base'] ?? 0);
+                    $stdIcms->vBC = $fmt($icmsIt['base'] ?? 0);
+                    $stdIcms->pICMS = $fmt4($icmsIt['aliquota'] ?? 0);
+                    $stdIcms->vICMS = $fmt($icmsIt['valor'] ?? 0);
+                    $somaBC += (float)($icmsIt['base'] ?? 0);
+                    $somaICMS += (float)($icmsIt['valor'] ?? 0);
+                }
+                if (in_array($codIcms, ['10', '30', '70']) || ($codIcms === '90' && $temSt)) {
+                    $stdIcms->modBCST = 4;
+                    $stdIcms->pMVAST = $fmt4($stIt['mva'] ?? 0);
+                    $stdIcms->vBCST = $fmt($stIt['base'] ?? 0);
+                    $stdIcms->pICMSST = $fmt4($stIt['aliquota'] ?? 0);
+                    $stdIcms->vICMSST = $fmt($stIt['valor'] ?? 0);
+                    $somaBCST += (float)($stIt['base'] ?? 0);
+                    $somaST += (float)($stIt['valor'] ?? 0);
+                }
+                // CST 40/41/50 (isenta, não tributada, suspensa) e 60 (ST cobrada antes): sem base nem valor
+                $nfe->tagICMS($stdIcms);
             }
             
             // PIS / COFINS (Simplificado para nǜo estourar o limite agora)
@@ -416,6 +511,7 @@ try {
                 $stdCof->vCOFINS = $item['tributacao']['cofins']['valor'];
                 $nfe->tagCOFINS($stdCof);
               }
+            } // fim: ICMS, PIS e COFINS só fora da nota de crédito/débito
 
             // Injeta IBS/CBS obrigatoriamente (NT 2024.002) mesmo que a regra tributaria nao tenha sido encontrada
             if (true) {
@@ -500,27 +596,30 @@ try {
         
         // TOTAL
         $stdIcmsTot = new \stdClass();
-        $stdIcmsTot->vBC = 0;
-        $stdIcmsTot->vICMS = 0;
+        $stdIcmsTot->vBC = round($somaBC, 2);
+        $stdIcmsTot->vICMS = round($somaICMS, 2);
         $stdIcmsTot->vICMSDeson = 0;
         $stdIcmsTot->vFCP = 0;
-        $stdIcmsTot->vBCST = 0;
-        $stdIcmsTot->vST = 0;
+        $stdIcmsTot->vBCST = round($somaBCST, 2);
+        $stdIcmsTot->vST = round($somaST, 2);
         $stdIcmsTot->vFCPST = 0;
         $stdIcmsTot->vFCPSTRet = 0;
         $stdIcmsTot->vProd = $payload['totais']['bruto'];
         $stdIcmsTot->vFrete = $payload['totais']['frete'] ?? 0;
         $stdIcmsTot->vSeg = 0;
-        $stdIcmsTot->vDesc = 0;
+        $stdIcmsTot->vDesc = round($somaDesc, 2);
         $stdIcmsTot->vII = 0;
         $stdIcmsTot->vIPI = 0;
         $stdIcmsTot->vIPIDevol = 0;
         $stdIcmsTot->vPIS = 0; // Soma PIS
         $stdIcmsTot->vCOFINS = 0; // Soma COFINS
         $stdIcmsTot->vOutro = 0;
-        $stdIcmsTot->vNF = $payload['totais']['total'] ?? $payload['totais']['bruto'];
+        // vNF = vProd - vDesc + vST + vFrete (+ vSeg, vOutro, vIPI, que hoje são zero)
+        $stdIcmsTot->vNF = round((float)$stdIcmsTot->vProd - (float)$stdIcmsTot->vDesc + (float)$stdIcmsTot->vST + (float)$stdIcmsTot->vFrete, 2);
+        $vNFCalculado = $stdIcmsTot->vNF;
         
         foreach ($payload['itens'] as $it) {
+            if ($ehCreditoDebito) break;
             if (isset($it['tributacao']['pis']['valor'])) $stdIcmsTot->vPIS += $it['tributacao']['pis']['valor'];
             if (isset($it['tributacao']['cofins']['valor'])) $stdIcmsTot->vCOFINS += $it['tributacao']['cofins']['valor'];
         }
@@ -536,7 +635,7 @@ try {
         $nfe->tagpag($stdPag);
         
         $fin = $stdIde->finNFe ?? 1;
-        if ($fin == 4 || $fin == 2 || $fin == 3) {
+        if ($fin == 4 || $fin == 2 || $fin == 3 || $fin == 5 || $fin == 6) {
             $stdDetPag = new \stdClass();
             $stdDetPag->tPag = '90'; // Sem Pagamento
             $stdDetPag->vPag = 0.00;
@@ -554,10 +653,17 @@ try {
         } else {
             $stdDetPag = new \stdClass();
             $stdDetPag->tPag = str_pad($payload['pagamento_codigo'] ?? '01', 2, '0', STR_PAD_LEFT);
-            $stdDetPag->vPag = $payload['totais']['total'] ?? $payload['totais']['bruto'];
+            $stdDetPag->vPag = $vNFCalculado;
             $nfe->tagdetPag($stdDetPag);
         }
         
+        // Informações complementares (ex.: motivo da nota de crédito/débito)
+        if (!empty($payload['informacoes_complementares'])) {
+            $stdInfAdic = new \stdClass();
+            $stdInfAdic->infCpl = substr(preg_replace('/\s+/', ' ', (string)$payload['informacoes_complementares']), 0, 5000);
+            $nfe->taginfAdic($stdInfAdic);
+        }
+
         $xml = $nfe->montaNFe();
           if (!empty($xml) && empty($nfe->getErrors())) {
             // $xml ja tem o conteudo

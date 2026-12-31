@@ -34,6 +34,7 @@ import { destinatariosRouter } from '../modules/fiscal/destinatarios/destinatari
 import { formasPagamentoRouter } from '../modules/fiscal/formas-pagamento/formas-pagamento.routes.js';
 import { cenariosRouter } from '../modules/fiscal/cenarios-fiscais/cenarios.routes.js';
 import { notasRouter } from '../modules/fiscal/notas/notas.routes.js';
+import { nfseRouter } from '../modules/fiscal/nfse/nfse.routes.js';
 import { eventosRouter } from '../modules/fiscal/notas/eventos.routes.js';
 import { webhooksRouter } from '../modules/fiscal/webhooks/webhooks.routes.js';
 import { tokensRouter } from '../modules/fiscal/tokens/tokens.routes.js';
@@ -114,6 +115,8 @@ router.post('/nfce/emitir', (req, res, next) => {
 // 🧾 GESTÃO DE NOTAS E EVENTOS FISCAIS
 // ==========================================
 router.use('/notas', notasRouter);
+// NFS-e Padrão Nacional (Sefin Nacional)
+router.use('/nfse', nfseRouter);
 router.use('/eventos', eventosRouter);
 
 // ==========================================

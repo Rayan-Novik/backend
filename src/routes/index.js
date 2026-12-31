@@ -50,6 +50,10 @@ import publicApiRoutes from './publicApiRoutes.js';
 import publicIntegrationRoutes from './publicIntegrationRoutes.js';
 import agendamentoRoutes from './agendamentoRoutes.js';
 import modulosRoutes from './modulosRoutes.js';
+import aprenderRoutes from './aprenderRoutes.js';
+import revendaRoutes from './revendaRoutes.js';
+import minhaRevendaRoutes from './minhaRevendaRoutes.js';
+import { exigirModuloNoPlano } from '../services/planoModulosService.js';
 import WhazingRoutes from './WhazingRoutes.js';
 // 🟢 NOVOS IMPORTS: Comandas e Mesas
 import comandaRoutes from './comandaRoutes.js';
@@ -70,6 +74,18 @@ const router = express.Router();
 router.get('/', (req, res) => {
     res.json({ message: "API Gateway Online" });
 });
+
+// ============================================================================
+// 🧩 MÓDULOS DO PLANO: recusa as rotas que o plano da loja não inclui
+// (os módulos com rota própria inteira ficam junto do router.use mais abaixo)
+// ============================================================================
+router.use(['/admin/payables', '/admin/receivables', '/admin/dre', '/admin/contas', '/admin/categories',
+    '/admin/financial/payables', '/admin/financial/receivables', '/admin/financial/dre', '/admin/financial/contas', '/admin/financial/categories'],
+    exigirModuloNoPlano('FINANCEIRO'));
+router.use(['/admin/crediario', '/admin/financial/crediario', '/pdv/crediario', '/pdv/caixas/crediario'], exigirModuloNoPlano('CREDIARIO'));
+router.use(/^\/pdv\/(caixas\/)?clientes\/[^/]+\/crediario/, exigirModuloNoPlano('CREDIARIO'));
+router.use('/tenants/dominio', exigirModuloNoPlano('DOMINIO'));
+router.use(['/apikeys/public-keys', '/apikeys/webhooks'], exigirModuloNoPlano('API'));
 
 router.use('/produtos', produtoRoutes);
 router.use('/usuarios', usuarioRoutes);
@@ -94,9 +110,9 @@ router.use('/lojas', lojaRoutes);
 router.use('/comunicados', comunicadoRoutes);
 router.use('/bot', botRoutes);
 router.use('/apikeys', apiKeysRoutes);
-router.use('/mercadolivre', mercadoLivreRoutes);
+router.use('/mercadolivre', exigirModuloNoPlano('MERCADO_LIVRE'), mercadoLivreRoutes);
 router.use('/produtos', avaliacaoRoutes);
-router.use('/images', imageGeneratorRoutes);
+router.use('/images', exigirModuloNoPlano('IA'), imageGeneratorRoutes);
 router.use('/social-media', socialMediaRoutes);
 router.use('/wishlist', wishlistRoutes);
 router.use('/payment-gateways', paymentGatewayRoutes);
@@ -105,43 +121,47 @@ router.use('/integracao', integrationRoutes);
 router.use('/cupons', cupomRoutes);
 router.use('/footer', footerRoutes);
 router.use('/config', emailSettingsRoutes);
-router.use('/marketing', marketingRoutes);
+router.use('/marketing', exigirModuloNoPlano('MARKETING'), marketingRoutes);
 router.use('/public', publicRoutes);
-router.use('/fornecedores', fornecedorRoutes);
+router.use('/fornecedores', exigirModuloNoPlano('FORNECEDORES'), fornecedorRoutes);
 router.use('/automation', automationRoutes);
 router.use('/admin', financialRoutes);
 router.use('/admin/financial', financialRoutes);
 router.use('/admin/modulos', modulosRoutes);
-router.use('/pdv', pdvRoutes);
+router.use('/minha-revenda', minhaRevendaRoutes); // loja de revenda: autorizar suporte e ver acessos
+router.use('/revenda', revendaRoutes); // revendedores e faturas da revenda (Gestão SaaS)
+router.use('/aprender', aprenderRoutes); // 🎓 progresso do Aprenda a Azun por pessoa
+router.use('/pdv', exigirModuloNoPlano('PDV'), pdvRoutes);
 
 // 🟢 NOVAS ROTAS REGISTRADAS AQUI:
-router.use('/comandas', comandaRoutes);
-router.use('/mesas', mesasRoutes);
-router.use('/autoatendimento', autoatendimentoRoutes);
+router.use('/comandas', exigirModuloNoPlano('MESAS'), comandaRoutes);
+router.use('/mesas', exigirModuloNoPlano('MESAS'), mesasRoutes);
+router.use('/autoatendimento', exigirModuloNoPlano('AUTOATENDIMENTO'), autoatendimentoRoutes);
 router.use('/impressoras', impressoraRoutes);
-router.use('/fiscal', fiscalRoutes);
-router.use('/tabelas-fiscais', tabelasFiscaisRoutes);
+router.use('/fiscal/nfse', exigirModuloNoPlano('NFSE'));
+router.use('/fiscal', exigirModuloNoPlano('FISCAL'), fiscalRoutes);
+router.use('/tabelas-fiscais', exigirModuloNoPlano('FISCAL'), tabelasFiscaisRoutes);
 
 router.get('/public-keys', getPaymentConfig);
-router.use('/whatsapp', whatsappRoutes);
+router.use('/whatsapp', exigirModuloNoPlano('WHATSAPP'), whatsappRoutes);
 router.use('/tenants', tenantRoutes);
 router.use('/anuncios', anunciosRoutes);
 router.use('/fatura', faturaRoutes);
 router.use('/sitemap.xml', sitemapRoutes);
 router.use('/cargos', cargoRoutes);
-router.use('/ifood', ifoodRoutes);
-router.use('/agendamentos', agendamentoRoutes);
-router.use('/kanban', WhazingRoutes);
-router.use('/driver', driverRoutes);
+router.use('/ifood', exigirModuloNoPlano('IFOOD'), ifoodRoutes);
+router.use('/agendamentos', exigirModuloNoPlano('AGENDA'), agendamentoRoutes);
+router.use('/kanban', exigirModuloNoPlano('CRM'), WhazingRoutes);
+router.use('/driver', exigirModuloNoPlano('ENTREGADOR'), driverRoutes);
 
 // 🟢 ROTA DA CONFIGURAÇÃO DO WHAZING/KANBAN
-router.use('/whazing-config', whazingConfigRoutes);
+router.use('/whazing-config', exigirModuloNoPlano('CRM'), whazingConfigRoutes);
 
 // ============================================================================
 // 🚀 ROTA DA API PÚBLICA EXTERNA (Acessada via x-api-key)
 // ============================================================================
-router.use('/v1', publicApiRoutes);
-router.use('/v2', publicIntegrationRoutes);
+router.use('/v1', exigirModuloNoPlano('API'), publicApiRoutes);
+router.use('/v2', exigirModuloNoPlano('API'), publicIntegrationRoutes);
 
 router.get('/public/render-og', renderOgTags);
 

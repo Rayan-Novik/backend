@@ -247,6 +247,8 @@ model produtos {
   aliq_cbs                    Decimal?                      @default(0.00) @db.Decimal(5, 2) // Reforma Tributária
   cst_ibs_cbs                 String?                       @db.VarChar(3) // Reforma Tributária: CST do IBS/CBS (3 primeiros dígitos do cClassTrib)
   nbs                         String?                       @db.VarChar(20) // Reforma Tributária: código NBS (serviços)
+  c_trib_nac                  String?                       @db.VarChar(6) // NFS-e Nacional: código de tributação nacional (6 dígitos)
+  c_ind_op                    String?                       @db.VarChar(6) // NFS-e Nacional: indicador da operação do IBS/CBS (cIndOp)
   
 
   // 🟢 CAMPOS EXCLUSIVOS PARA SINCRONIZAÇÃO HÍBRIDA
@@ -1215,6 +1217,17 @@ model tenants {
   criado_em           DateTime? @default(now()) @db.Timestamp(0)
   dominio_customizado String?   @unique @db.VarChar(255)
 
+  // REVENDA: loja vendida por um revendedor (ele cobra a loja; a Azun cobra o revendedor)
+  id_revendedor         Int?
+  revenda_preco_cliente Decimal?  @db.Decimal(10, 2) // quanto o revendedor diz cobrar da loja (só informativo)
+  revenda_adicionais    Json?     // {"modulos":["IFOOD"],"caixas_extra":1,"usuarios_extra":0}
+  revendedor            revendedores? @relation(fields: [id_revendedor], references: [id], onDelete: SetNull)
+  id_revenda_plano           Int?
+  revenda_plano              revenda_planos? @relation(fields: [id_revenda_plano], references: [id], onDelete: SetNull)
+  revenda_suspensa           Boolean   @default(false) // suspensa pelo revendedor (ex.: não pagou ele)
+  revenda_suporte_autorizado Boolean   @default(false) // a loja deixa o revendedor entrar para dar suporte
+  revenda_suporte_acessos    revenda_suporte_acessos[]
+
   // 🟢 CAMPOS EXCLUSIVOS PARA SINCRONIZAÇÃO HÍBRIDA
   sync_id                String?   @unique @default(uuid()) @db.VarChar(36)
   sincronizado_cloud     Boolean   @default(false)
@@ -1254,6 +1267,9 @@ model tenants {
   mesas mesas[]
 
   @@index([sincronizado_cloud], map: "idx_sync_tenants")
+
+  @@index([id_revendedor], map: "idx_tenants_revendedor")
+  @@index([id_revenda_plano], map: "idx_tenants_revenda_plano")
 }
 
 model tenant_webhooks {
@@ -1306,6 +1322,10 @@ model Planos {
   limite_produtos Int      @default(100)
   limite_usuarios Int      @default(1)
   limite_caixas   Int      @default(1)
+  // Módulos incluídos no plano (ex.: ["FISCAL","PDV"]). null = todos liberados
+  modulos         Json?
+  // Quanto a Azun cobra do revendedor por loja neste plano (null = valor mínimo da revenda)
+  preco_repasse   Decimal? @db.Decimal(10, 2)
   destaque        Boolean  @default(false)
   ativo           Boolean  @default(true)
   descricao       String?  @db.Text
@@ -2764,4 +2784,192 @@ model pdv_vendas_abertas {
   atualizado_em DateTime @default(now()) @db.DateTime(0)
 
   @@index([tenant_id], map: "idx_venda_aberta_tenant")
+}
+
+// ==========================================
+// 🤝 REVENDA: revendedores e as faturas mensais deles
+// Regras (valor mínimo, adicionais, descontos por volume, prazos) ficam em
+// configuracoes, chave REVENDA_REGRAS, da loja master (id 1).
+// ==========================================
+
+model revendedores {
+  id             Int       @id @default(autoincrement())
+  nome           String    @db.VarChar(255)
+  documento      String?   @db.VarChar(20)
+  email          String?   @unique @db.VarChar(255)
+  telefone       String?   @db.VarChar(20)
+  chave_pix      String?   @db.VarChar(255)
+  dia_vencimento Int       @default(10)
+  ativo          Boolean   @default(true)
+  bloqueado      Boolean   @default(false) // fatura atrasada além do prazo: lojas dele bloqueadas
+  observacoes    String?   @db.Text
+  // Portal do revendedor
+  status             String    @default("APROVADO") @db.VarChar(20) // PENDENTE | APROVADO | RECUSADO
+  senha_hash         String?   @db.VarChar(255)
+  codigo             String?   @unique @db.VarChar(20) // código do link de indicação
+  sessao_versao      Int       @default(0) // muda ao trocar a senha: derruba sessões antigas
+  convite_token      String?   @unique @db.VarChar(64)
+  convite_expira     DateTime? @db.DateTime(0)
+  ultimo_acesso      DateTime? @db.DateTime(0)
+  cidade             String?   @db.VarChar(120)
+  apresentacao       String?   @db.Text
+  aprender_progresso Json?
+  criado_em      DateTime  @default(now()) @db.Timestamp(0)
+  atualizado_em  DateTime  @default(now()) @updatedAt @db.Timestamp(0)
+
+  lojas          tenants[]
+  faturas        revenda_faturas[]
+  planos         revenda_planos[]
+  acessos_suporte revenda_suporte_acessos[]
+
+  @@index([status], map: "idx_revendedores_status")
+}
+
+model revenda_faturas {
+  id             Int       @id @default(autoincrement())
+  id_revendedor  Int
+  competencia    String    @db.VarChar(7) // "2027-01"
+  valor          Decimal   @db.Decimal(10, 2)
+  status         String    @default("PENDENTE") @db.VarChar(20) // PENDENTE, PAGO, CANCELADA
+  vencimento     DateTime  @db.Date
+  itens          Json      // loja por loja, como foi calculado
+  external_id    String?   @unique @db.VarChar(255)
+  pix_copia_cola String?   @db.Text
+  url_pagamento  String?   @db.VarChar(500)
+  pago_em        DateTime? @db.Timestamp(0)
+  criado_em      DateTime  @default(now()) @db.Timestamp(0)
+  atualizado_em  DateTime  @default(now()) @updatedAt @db.Timestamp(0)
+
+  revendedor     revendedores @relation(fields: [id_revendedor], references: [id], onDelete: Cascade)
+
+  @@unique([id_revendedor, competencia], map: "uk_revenda_fatura_competencia")
+  @@index([status], map: "idx_revenda_fatura_status")
+}
+
+// Plano montado pelo revendedor para as lojas dele (cobrado como base + módulos)
+model revenda_planos {
+  id              Int       @id @default(autoincrement())
+  id_revendedor   Int
+  nome            String    @db.VarChar(120)
+  descricao       String?   @db.Text
+  preco_cliente   Decimal?  @db.Decimal(10, 2) // quanto ele cobra da loja (só referência)
+  modulos         Json?
+  limite_caixas   Int       @default(1)
+  limite_usuarios Int       @default(3)
+  limite_produtos Int?
+  ativo           Boolean   @default(true)
+  criado_em       DateTime  @default(now()) @db.Timestamp(0)
+  atualizado_em   DateTime  @default(now()) @updatedAt @db.Timestamp(0)
+
+  revendedor      revendedores @relation(fields: [id_revendedor], references: [id], onDelete: Cascade)
+  lojas           tenants[]
+
+  @@index([id_revendedor], map: "idx_revenda_planos_revendedor")
+}
+
+// Registro de cada vez que o revendedor entrou numa loja para dar suporte
+model revenda_suporte_acessos {
+  id            Int       @id @default(autoincrement())
+  id_revendedor Int
+  id_tenant     Int
+  motivo        String?   @db.VarChar(255)
+  ip            String?   @db.VarChar(64)
+  criado_em     DateTime  @default(now()) @db.Timestamp(0)
+  expira_em     DateTime  @db.DateTime(0)
+  encerrado_em  DateTime? @db.DateTime(0)
+  nome_revendedor String? @db.VarChar(150)
+  aparelho        String? @db.VarChar(255)
+  entrou_em       DateTime? @db.DateTime(0)
+  ip_painel       String? @db.VarChar(64)
+  aparelho_painel String? @db.VarChar(255)
+  ultimo_uso_em   DateTime? @db.DateTime(0)
+  saida_tipo      String? @db.VarChar(30)
+
+  revendedor    revendedores @relation(fields: [id_revendedor], references: [id], onDelete: Cascade)
+  loja          tenants      @relation(fields: [id_tenant], references: [id], onDelete: Cascade)
+  acoes         revenda_suporte_acoes[]
+
+  @@index([id_tenant, criado_em], map: "idx_suporte_acessos_tenant")
+  @@index([id_revendedor], map: "idx_suporte_acessos_revendedor")
+}
+
+// Mudanças feitas na loja durante um acesso de suporte do revendedor
+model revenda_suporte_acoes {
+  id        Int      @id @default(autoincrement())
+  id_acesso Int
+  metodo    String   @db.VarChar(10)
+  rota      String   @db.VarChar(255)
+  descricao String?  @db.VarChar(255)
+  status    Int?
+  criado_em DateTime @default(now()) @db.Timestamp(0)
+
+  acesso    revenda_suporte_acessos @relation(fields: [id_acesso], references: [id], onDelete: Cascade)
+
+  @@index([id_acesso, criado_em], map: "idx_suporte_acoes_acesso")
+}
+
+// NFS-e Padrão Nacional: configuração de cada loja (série, numeração da DPS, regime no Simples)
+model fiscal_nfse_config {
+  id                        String   @id @default(uuid())
+  tenant_id                 String   @unique
+  ativo                     Boolean  @default(true)
+  serie                     Int      @default(1)
+  ultimo_numero_homologacao Int      @default(0)
+  ultimo_numero_producao    Int      @default(0)
+  op_simp_nac               Int      @default(3) // 1 não optante, 2 MEI, 3 ME/EPP
+  reg_ap_trib_sn            Int?     @default(1) // só ME/EPP: 1 tudo pelo SN, 2 ou 3 fora do SN
+  reg_esp_trib              Int      @default(0)
+  p_tot_trib_sn             Decimal? @db.Decimal(5, 2)
+  aliquota_iss              Decimal? @db.Decimal(5, 2)
+  c_trib_nac_padrao         String?  @db.VarChar(6)
+  c_nbs_padrao              String?  @db.VarChar(9)
+  c_ind_op_padrao           String?  @db.VarChar(6)
+  cst_ibs_cbs_padrao        String?  @default("000") @db.VarChar(3)
+  cclass_trib_padrao        String?  @default("000001") @db.VarChar(6)
+  descricao_padrao          String?  @db.VarChar(2000)
+  created_at                DateTime @default(now())
+  updated_at                DateTime @default(now()) @updatedAt
+
+  @@map("fiscal_nfse_config")
+}
+
+// NFS-e Padrão Nacional: DPS enviada e NFS-e devolvida pela Sefin Nacional
+model fiscal_nfse {
+  id                  String    @id @default(uuid())
+  tenant_id           String
+  estabelecimento_id  String?
+  id_pedido           Int?
+  id_nota_legada      Int?
+  ambiente            Int
+  serie               Int
+  numero              Int
+  id_dps              String    @db.VarChar(45)
+  chave_acesso        String?   @unique @db.VarChar(50)
+  numero_nfse         String?   @db.VarChar(20)
+  status              String    @default("PROCESSANDO") @db.VarChar(30)
+  motivo              String?   @db.Text
+  codigo_retorno      String?   @db.VarChar(20)
+  c_trib_nac          String    @db.VarChar(6)
+  c_nbs               String?   @db.VarChar(9)
+  descricao           String    @db.Text
+  tomador_doc         String?   @db.VarChar(14)
+  tomador_nome        String?   @db.VarChar(300)
+  valor_servicos      Decimal   @db.Decimal(15, 2)
+  aliquota_iss        Decimal?  @db.Decimal(5, 2)
+  iss_retido          Boolean   @default(false)
+  xml_dps             String?   @db.LongText
+  xml_nfse            String?   @db.LongText
+  xml_evento          String?   @db.LongText
+  data_competencia    DateTime  @db.Date
+  data_emissao        DateTime  @default(now())
+  data_autorizacao    DateTime?
+  data_cancelamento   DateTime?
+  motivo_cancelamento String?   @db.VarChar(255)
+  created_at          DateTime  @default(now())
+  updated_at          DateTime  @default(now()) @updatedAt
+
+  @@unique([tenant_id, ambiente, serie, numero], map: "fiscal_nfse_tenant_ambiente_serie_numero_key")
+  @@index([tenant_id])
+  @@index([id_pedido])
+  @@map("fiscal_nfse")
 }

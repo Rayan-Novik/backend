@@ -8,14 +8,15 @@ import { resolverCfop } from '../cenarios-fiscais/cfopPorDestino.js';
 import { fiscalEvents } from '../shared/events.js';
 import rtcService from '../rtc/rtcService.js';
 import rtcMapper from '../rtc/rtcMapper.js';
+import { ambienteDaLoja } from '../shared/ambiente.js';
 
 export class NFeService {
   static async obterProximoNumeroSerie(tenant_id, estabelecimento_id, modelo, serieNumero = 1, serieId = null) {
     let serieRec = null;
 
     if (serieId) {
-      serieRec = await prisma.fiscal_series.findUnique({
-        where: { id: String(serieId) },
+      serieRec = await prisma.fiscal_series.findFirst({
+        where: { id: String(serieId), tenant_id: String(tenant_id) },
         include: { numeracoes: true }
       });
     }
@@ -313,7 +314,7 @@ export class NFeService {
       if (statusSefaz == '100') finalStatus = 'AUTORIZADA';
       else finalStatus = 'REJEITADA';
     } else {
-      finalStatus = 'ERRO';
+      finalStatus = 'REJEITADA'; // 'ERRO' não existe na situação da nota
     }
 
     const chaveFinal = resPHP.chave_acesso || infProt?.chNFe || nota.chave_acesso || null;
@@ -367,12 +368,15 @@ export class NFeService {
       extras = opts;
     }
     const tenantStr = String(tenant_id);
+    // Ambiente: o informado só vale se for 1 ou 2; sem ele, vale o da Configuração Fiscal da loja
+    const ambienteNota = [1, 2].includes(Number(extras.ambiente)) ? Number(extras.ambiente) : await ambienteDaLoja(tenantStr);
 
     // 1. Carregar Estabelecimento e Empresa (Prioriza dinamicamente quem possui Certificado Digital Ativo)
     let estabelecimento = null;
     if (estabelecimento_id) {
-      estabelecimento = await prisma.fiscal_estabelecimentos.findUnique({
-        where: { id: estabelecimento_id },
+      // Só estabelecimento da própria loja: nunca emitir com o CNPJ/certificado de outra
+      estabelecimento = await prisma.fiscal_estabelecimentos.findFirst({
+        where: { id: estabelecimento_id, tenant_id: tenantStr },
         include: { empresa: true, certificados: { where: { ativo: true } } }
       });
       if (estabelecimento && (!estabelecimento.certificados || estabelecimento.certificados.length === 0)) {
@@ -403,7 +407,11 @@ export class NFeService {
     // 2. Carregar Cenário Fiscal
     let cenario = null;
     if (cenario_id) {
-      cenario = await prisma.fiscal_cenarios_fiscais.findUnique({ where: { id: cenario_id } });
+      cenario = await prisma.fiscal_cenarios_fiscais.findFirst({ where: { id: cenario_id, tenant_id: tenantStr } });
+      // Tipo de venda de serviço (NFS-e) nunca vira NF-e/NFC-e
+      if (cenario && !['55', '65'].includes(String(cenario.modelo))) {
+        throw new Error('Este tipo de venda é de serviço: emita pela tela Notas de Serviço (NFS-e).');
+      }
     }
     if (!cenario) {
       const modeloDesejado = extras.modelo || '55';
@@ -418,7 +426,7 @@ export class NFeService {
     const ufOrigem = estabelecimento.uf || empresa.uf || 'PA';
 
     if (destinatario_id) {
-      destinatario = await prisma.fiscal_destinatarios.findUnique({ where: { id: String(destinatario_id) } });
+      destinatario = await prisma.fiscal_destinatarios.findFirst({ where: { id: String(destinatario_id), tenant_id: tenantStr } });
 
       if (!destinatario && /^\d+$/.test(String(destinatario_id))) {
         const usuarioWww = await prisma.usuarios.findUnique({
@@ -592,7 +600,7 @@ export class NFeService {
         modelo: cenario.modelo,
         serie_id: serieRec.id,
         numero: numeroGerado,
-        ambiente: Number(extras.ambiente || 2),
+        ambiente: ambienteNota,
         tipo: 1,
         forma_pagamento_id: extras.forma_pagamento_id || null,
         finalidade: cenario.finalidade,
@@ -619,7 +627,7 @@ export class NFeService {
             quantidade: it.quantidade,
             valor_unitario: it.valor_unitario,
             valor_total: it.valor_total,
-            valor_desconto: 0,
+            valor_desconto: it.valor_desconto || 0,
             valor_frete: it.valor_frete || 0,
             valor_seguro: 0,
             valor_outras: 0,
@@ -664,7 +672,7 @@ export class NFeService {
 
     const configNFePHP = {
       atualizacao: dataEmissao.toISOString(),
-      tpAmb: Number(extras.ambiente || 2),
+      tpAmb: ambienteNota,
       razaosocial: empresa.razao_social,
       siglaUF: ufOrigem,
       cnpj: emitCNPJ,
@@ -690,7 +698,8 @@ export class NFeService {
       serie: serieRec.serie,
       data_emissao: dataEmissao.toISOString(),
       itens: itensCalculados,
-      totais: { bruto: valorTotalProdutos, frete: valorTotalFrete, total: valorTotalProdutos + valorTotalFrete },
+      // total já com o desconto (o adaptador recalcula o vNF a partir dos itens)
+      totais: { bruto: valorTotalProdutos, frete: valorTotalFrete, desconto: valorTotalDesconto, total: Math.max(0, valorTotalProdutos + valorTotalFrete - valorTotalDesconto) },
       modalidade_frete: extras.modalidade_frete ?? 9,
       referenciados: extras.referenciados || [],
       apenas_salvar: extras.apenas_salvar || false,
@@ -726,7 +735,7 @@ export class NFeService {
     if (resPHP.status === 'error') {
       await prisma.fiscal_notas.update({
         where: { id: notaFiscal.id },
-        data: { status: 'ERRO', motivo_status_sefaz: resPHP.message }
+        data: { status: 'REJEITADA', motivo_status_sefaz: resPHP.message }
       });
       throw new Error(`Erro no SPED-NFE: ${resPHP.message}`);
     }
@@ -746,7 +755,7 @@ export class NFeService {
         finalStatus = 'REJEITADA';
       }
     } else {
-      finalStatus = 'ERRO';
+      finalStatus = 'REJEITADA'; // 'ERRO' não existe na situação da nota
     }
 
     const chaveFinal = resPHP.chave_acesso || infProt?.chNFe || notaFiscal.chave_acesso || null;

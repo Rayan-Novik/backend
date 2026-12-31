@@ -712,15 +712,33 @@ export const processarEmissaoFiscalVendaPDV = async ({
 }) => {
     const tenantStr = String(id_tenant);
 
+    // Uma nota por venda: se esta venda já tem nota em andamento ou autorizada, não emite outra
+    if (pedido?.id_pedido) {
+        const notaExistente = await prisma.fiscal_notas.findFirst({
+            where: { id_pedido: Number(pedido.id_pedido), tenant_id: tenantStr, status: { in: ['AUTORIZADA', 'PROCESSANDO', 'CONTINGENCIA'] } }
+        });
+        if (notaExistente) {
+            return { success: notaExistente.status === 'AUTORIZADA', ja_existia: true, nota_id: notaExistente.id, status: notaExistente.status, chave_acesso: notaExistente.chave_acesso, numero: notaExistente.numero };
+        }
+    }
+
     // 1. Resolução da Série NFC-e vinculada ao Caixa (Ex: Caixa 1 -> Série 1, Caixa 2 -> Série 2)
     // REGRA SEFAZ:
     // - Desktop (.EXE): Série = numero_caixa (Caixa 1 = Série 1, Caixa 2 = Série 2)
     // - Web (Navegador): Série = 50 + numero_caixa (Caixa 1 = Série 51, Caixa 2 = Série 52)
     const isWeb = String(origem || ambiente || '').toUpperCase() === 'WEB';
+    const ehNFe = tipo_documento_fiscal === 'NFE';
     let serieAlvo = serie_numero ? Number(serie_numero) : null;
     let serieIdAlvo = null;
 
-    if (caixa_id) {
+    // NF-e (modelo 55) não usa a série do caixa: usa a série de NF-e da loja (a mesma do painel)
+    if (ehNFe) {
+        serieAlvo = null;
+        if (caixa_id) {
+            const cx = await prisma.pdv_caixas.findFirst({ where: { id: String(caixa_id), tenant_id: tenantStr } });
+            if (cx && cx.fiscal === false) throw new Error('Este caixa é NÃO FISCAL: a venda foi registrada sem nota fiscal.');
+        }
+    } else if (caixa_id) {
         const cx = await prisma.pdv_caixas.findFirst({
             where: { id: String(caixa_id), tenant_id: tenantStr },
             include: { serie: true }
@@ -804,16 +822,27 @@ export const processarEmissaoFiscalVendaPDV = async ({
         });
     }
 
+    if (ehNFe && estab) {
+        const serieNFe = await prisma.fiscal_series.findFirst({
+            where: { estabelecimento_id: estab.id, modelo: '55' },
+            orderBy: { serie: 'asc' }
+        });
+        serieAlvo = serieNFe?.serie || 1;
+        serieIdAlvo = serieNFe?.id || null;
+    }
+
     const modeloAlvo = tipo_documento_fiscal === 'NFE' ? '55' : '65';
     let cenarioEscolhido = null;
     if (cenario_id) {
         cenarioEscolhido = await prisma.fiscal_cenarios_fiscais.findUnique({ where: { id: String(cenario_id) } });
+        // Tipo de venda de serviço (NFS-e) nunca vira NFC-e/NF-e
+        if (cenarioEscolhido && !['55', '65'].includes(String(cenarioEscolhido.modelo))) cenarioEscolhido = null;
     }
     if (!cenarioEscolhido) {
         cenarioEscolhido = await prisma.fiscal_cenarios_fiscais.findFirst({
             where: { tenant_id: tenantStr, modelo: modeloAlvo }
         }) || await prisma.fiscal_cenarios_fiscais.findFirst({
-            where: { tenant_id: tenantStr }
+            where: { tenant_id: tenantStr, modelo: { in: ['55', '65'] } }
         });
     }
 

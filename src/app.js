@@ -18,19 +18,22 @@ import publicApiRoutes from './routes/publicApiRoutes.js';
 
 import errorHandler from './middlewares/errorHandler.js';
 import corsMiddleware from './middlewares/corsMiddleware.js';
+import portalRevendaRoutes from './routes/portalRevendaRoutes.js';
 import { handleAbacateWebhook } from './controllers/webhookController.js';
 
 // 🟢 IMPORTANDO A FUNÇÃO DE RESTAURAÇÃO DE SESSÃO
 import { connectWhatsApp, restoreWhatsAppSessions } from './services/whatsapp/connection.js';
 
 // --- IMPORTANDO O SERVIÇO DE CRON ---
-import { initMPRefreshCron, initIfoodPollingCron } from './services/cronManager.js'; // 🟢 CRON DO IFOOD ADICIONADO AQUI
+import { initMPRefreshCron, initIfoodPollingCron, initRevendaCron } from './services/cronManager.js';
+import { exigirModuloNoPlano } from './services/planoModulosService.js'; // 🧩 módulos do plano (API pública) // 🟢 CRON DO IFOOD ADICIONADO AQUI
 
 import sharedPrisma from './config/prisma.js';
 import { obterCargaSyncCaixa, processarEmissaoFiscalVendaPDV, obterIdUsuarioReal } from './controllers/vendaslocais/pdvController.js';
 import { verifyPrintAgentToken, pollPendingPrintJobs, ackPrintJob } from './services/printQueueService.js';
 import { pdvEdicaoMiddleware } from './middleware/pdvEdicaoMiddleware.js';
 import pdvDesktop from './services/pdvDesktopService.js';
+import * as notaDaVenda from './modules/fiscal/notas/notaDaVendaService.js';
 import { cancelarFinanceiroDoPedido } from './services/financialService.js';
 const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
@@ -307,8 +310,8 @@ app.get(['/api/tenants/verify/:domain', '/tenants/verify/:domain'], async (req, 
 // 🚀 ROTA DA API PÚBLICA (Para integrações externas)
 // Bypassa o tenantResolver, usa o apiKeyAuth interno para achar a loja
 // =========================================================
-app.use('/api/v1', globalLimiter, publicApiRoutes);
-app.use('/v1', globalLimiter, publicApiRoutes);
+app.use('/api/v1', globalLimiter, exigirModuloNoPlano('API'), publicApiRoutes);
+app.use('/v1', globalLimiter, exigirModuloNoPlano('API'), publicApiRoutes);
 
 // =========================================================
 // 🛠️ CORREÇÃO DE URL PARA DOMÍNIOS CUSTOMIZADOS
@@ -329,6 +332,91 @@ app.all(['/api/pdv/health', '/pdv/health'], (req, res) => res.json({ status: 'OK
 app.use(['/api/pdv', '/pdv', '/api/sync', '/sync'], pdvEdicaoMiddleware);
 
 // 📦 Recebimento de Vendas e Movimentações Offline do PDV Desktop
+// Consulta da NFC-e de uma venda do PDV de computador (pelo id local da venda). O PDV só imprime
+// a chave e o QR Code que o servidor devolve aqui, depois que a SEFAZ autorizou.
+app.get(['/api/sync/nfce/:vendaId', '/sync/nfce/:vendaId'], async (req, res) => {
+    try {
+        const token = req.query.token || req.headers['x-token-caixa'] || req.headers['x-token-dispositivo'] || req.headers['authorization']?.replace('Bearer ', '');
+        const caixa = token ? await prisma.pdv_caixas.findFirst({ where: { token_conexao: String(token) } }) : null;
+        if (!caixa) return res.status(401).json({ error: 'Token de caixa inválido ou ausente.' });
+        const id_tenant = Number(caixa.tenant_id);
+        const pedido = await prisma.pedidos.findFirst({ where: { sync_id: String(req.params.vendaId), id_tenant }, select: { id_pedido: true } });
+        if (!pedido) return res.json({ status: 'AGUARDANDO_SINCRONISMO' });
+        const nota = await prisma.fiscal_notas.findFirst({
+            where: { id_pedido: pedido.id_pedido, tenant_id: String(id_tenant), modelo: '65' },
+            orderBy: { created_at: 'desc' },
+            include: { serie: { select: { serie: true } } }
+        });
+        if (!nota) return res.json({ status: 'SEM_NOTA', id_pedido: pedido.id_pedido });
+        const xml = nota.xml_autorizado || '';
+        const tirar = (tag) => (xml.match(new RegExp('<' + tag + '>(?:<!\\[CDATA\\[)?([\\s\\S]*?)(?:\\]\\]>)?</' + tag + '>')) || [])[1] || '';
+        return res.json({
+            status: nota.status,
+            id_pedido: pedido.id_pedido,
+            chave_acesso: nota.status === 'AUTORIZADA' ? nota.chave_acesso : null,
+            numero: nota.numero,
+            serie: nota.serie?.serie ?? null,
+            protocolo: nota.protocolo_autorizacao,
+            data_autorizacao: nota.data_autorizacao,
+            ambiente: nota.ambiente,
+            qrcode: nota.status === 'AUTORIZADA' ? tirar('qrCode').trim() : '',
+            url_consulta: nota.status === 'AUTORIZADA' ? tirar('urlChave').trim() : '',
+            motivo: nota.motivo_status_sefaz || ''
+        });
+    } catch (e) {
+        return res.status(500).json({ error: e.message });
+    }
+});
+
+// Nota da venda pelo PDV de computador (token do caixa): NFC-e, NF-e ou NFS-e de uma venda já sincronizada.
+// O PDV pede ao servidor; quem emite e transmite é o servidor (com o certificado da loja).
+const caixaDoToken = async (req) => {
+    const token = req.query.token || req.headers['x-token-caixa'] || req.headers['x-token-dispositivo'] || req.headers['authorization']?.replace('Bearer ', '');
+    return token ? prisma.pdv_caixas.findFirst({ where: { token_conexao: String(token) } }) : null;
+};
+const pedidoDaVendaCaixa = async (caixa, vendaId) => prisma.pedidos.findFirst({
+    where: { sync_id: String(vendaId), id_tenant: Number(caixa.tenant_id) }, select: { id_pedido: true }
+});
+app.get(['/api/sync/venda/:vendaId/notas', '/sync/venda/:vendaId/notas'], async (req, res) => {
+    try {
+        const caixa = await caixaDoToken(req);
+        if (!caixa) return res.status(401).json({ message: 'Token de caixa inválido ou ausente.' });
+        const pedido = await pedidoDaVendaCaixa(caixa, req.params.vendaId);
+        if (!pedido) return res.json({ status: 'AGUARDANDO_SINCRONISMO', message: 'A venda ainda não chegou ao servidor. Aguarde alguns segundos.' });
+        const r = await notaDaVenda.opcoesNotaDaVenda(Number(caixa.tenant_id), pedido.id_pedido);
+        return res.json({ status: 'OK', ...r, consulta_nfse: { producao: notaDaVenda.urlConsultaNfse(1), teste: notaDaVenda.urlConsultaNfse(2) } });
+    } catch (e) { return notaDaVenda.responderErroNotaVenda(res, e); }
+});
+app.post(['/api/sync/venda/:vendaId/nota', '/sync/venda/:vendaId/nota'], async (req, res) => {
+    try {
+        const caixa = await caixaDoToken(req);
+        if (!caixa) return res.status(401).json({ message: 'Token de caixa inválido ou ausente.' });
+        if (caixa.fiscal === false) return res.status(403).json({ message: 'Este caixa é NÃO FISCAL: não emite nota.' });
+        const pedido = await pedidoDaVendaCaixa(caixa, req.params.vendaId);
+        if (!pedido) return res.status(409).json({ message: 'A venda ainda não chegou ao servidor. Aguarde alguns segundos e tente de novo.' });
+        const r = await notaDaVenda.emitirNotaDaVenda(Number(caixa.tenant_id), pedido.id_pedido, req.body?.tipo, {
+            destinatario_id: req.body?.destinatario_id || null, caixa_id: caixa.id, origem: 'BALCAO', ambiente: 'EXE',
+        });
+        return res.json(r);
+    } catch (e) { return notaDaVenda.responderErroNotaVenda(res, e); }
+});
+app.get(['/api/sync/notas/clientes', '/sync/notas/clientes'], async (req, res) => {
+    try {
+        const caixa = await caixaDoToken(req);
+        if (!caixa) return res.status(401).json({ message: 'Token de caixa inválido ou ausente.' });
+        return res.json(await notaDaVenda.buscarClientesDaNota(Number(caixa.tenant_id), req.query.busca));
+    } catch (e) { return notaDaVenda.responderErroNotaVenda(res, e); }
+});
+app.get(['/api/sync/notas/:id/pdf', '/sync/notas/:id/pdf'], async (req, res) => {
+    try {
+        const caixa = await caixaDoToken(req);
+        if (!caixa) return res.status(401).json({ message: 'Token de caixa inválido ou ausente.' });
+        const { pdf, nome } = await notaDaVenda.pdfDaNota(Number(caixa.tenant_id), req.params.id);
+        res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="${nome}"` });
+        return res.send(pdf);
+    } catch (e) { return notaDaVenda.responderErroNotaVenda(res, e); }
+});
+
 app.post(['/api/sync/movimento', '/sync/movimento'], async (req, res) => {
     try {
         const token = req.query.token || req.headers['x-token-caixa'] || req.headers['x-token-dispositivo'] || req.headers['authorization']?.replace('Bearer ', '');
@@ -541,7 +629,7 @@ app.post(['/api/sync/movimento', '/sync/movimento'], async (req, res) => {
                                 pedido: novoPedido,
                                 itensParaSalvar: itensParaFiscal,
                                 metodo_pagamento: descPag,
-                                pagamentos: Array.isArray(venda.pagamentos) ? venda.pagamentos : undefined,
+                                pagamentos_multiplos: Array.isArray(venda.pagamentos) && venda.pagamentos.length > 1 ? venda.pagamentos : null,
                                 caixa_id: caixa ? caixa.id : null,
                                 serie_numero: venda.serie_nfce || (caixa ? caixa.numero_caixa : 1),
                                 cpf_cnpj_nota: venda.cpf_nota || null,
@@ -737,7 +825,7 @@ app.post(['/api/sync/movimento', '/sync/movimento'], async (req, res) => {
                         if (fiscalNota.status === 'AUTORIZADA' && fiscalNota.chave_acesso && fiscalNota.protocolo_autorizacao) {
                             try {
                                 const { NFeEventosService } = await import('./modules/fiscal/services/NFeEventosService.js');
-                                await NFeEventosService.processarEvento(
+                                const retCanc = await NFeEventosService.processarEvento(
                                     String(id_tenant),
                                     fiscalNota.id,
                                     'CANCELAMENTO',
@@ -747,18 +835,35 @@ app.post(['/api/sync/movimento', '/sync/movimento'], async (req, res) => {
                                         justificativa: motivo.length >= 15 ? motivo : (motivo + ' - Cancelamento pelo PDV')
                                     }
                                 );
-                                console.log(`[SYNC DESKTOP] 📜 Nota fiscal ${fiscalNota.numero} cancelada com sucesso na SEFAZ via sync!`);
+                                // Só o evento homologado pela SEFAZ (135/155) cancela; o serviço já grava CANCELADA nesse caso
+                                if (!retCanc?.success) {
+                                    await prisma.fiscal_notas.update({
+                                        where: { id: fiscalNota.id },
+                                        data: { motivo_status_sefaz: `Cancelamento pendente: a SEFAZ recusou (${retCanc?.cStat || '?'} ${retCanc?.xMotivo || ''}). Venda cancelada no PDV: ${motivo}`.slice(0, 1000) }
+                                    }).catch(() => {});
+                                    console.warn(`[SYNC DESKTOP] Cancelamento da nota ${fiscalNota.numero} recusado pela SEFAZ: ${retCanc?.cStat} ${retCanc?.xMotivo}`);
+                                } else {
+                                    console.log(`[SYNC DESKTOP] Nota fiscal ${fiscalNota.numero} cancelada na SEFAZ via sync.`);
+                                }
                             } catch (e) {
-                                console.warn('[SYNC DESKTOP] ⚠️ Falha ao cancelar nota na SEFAZ via sync:', e.message);
+                                // Falhou o envio: a nota continua AUTORIZADA na SEFAZ. Não marca CANCELADA sem protocolo.
+                                console.warn('[SYNC DESKTOP] Falha ao cancelar nota na SEFAZ via sync:', e.message);
                                 await prisma.fiscal_notas.update({
                                     where: { id: fiscalNota.id },
-                                    data: { status: 'CANCELADA', motivo_status_sefaz: `Cancelado pelo PDV: ${motivo}` }
+                                    data: { motivo_status_sefaz: `Cancelamento pendente: falha ao enviar à SEFAZ (${e.message}). Venda cancelada no PDV: ${motivo}`.slice(0, 1000) }
                                 }).catch(() => {});
                             }
-                        } else {
+                        } else if (['PROCESSANDO', 'CONTINGENCIA'].includes(fiscalNota.status)) {
+                            // Pode já estar autorizada na SEFAZ: não marcar como cancelada sem o evento
                             await prisma.fiscal_notas.update({
                                 where: { id: fiscalNota.id },
-                                data: { status: 'CANCELADA', motivo_status_sefaz: `Cancelado pelo PDV: ${motivo}` }
+                                data: { motivo_status_sefaz: `Cancelamento pendente: venda cancelada no PDV antes da autorização. Cancele na SEFAZ quando a nota for autorizada. Motivo: ${motivo}`.slice(0, 1000) }
+                            }).catch(() => {});
+                        } else if (['RASCUNHO', 'REJEITADA'].includes(fiscalNota.status)) {
+                            // Nunca foi autorizada: não há o que cancelar na SEFAZ (a numeração pode precisar de inutilização)
+                            await prisma.fiscal_notas.update({
+                                where: { id: fiscalNota.id },
+                                data: { motivo_status_sefaz: `Venda cancelada no PDV (nota não autorizada; avalie inutilizar o número). Motivo: ${motivo}`.slice(0, 1000) }
                             }).catch(() => {});
                         }
                     }
@@ -826,6 +931,9 @@ app.post(['/api/impressoras/fila/:jobId/ack', '/impressoras/fila/:jobId/ack'], (
 // ✅ ROTAS PRINCIPAIS SAAS (Painel e Loja Virtual)
 // =========================================================
 // APLICA O LIMITER AQUI. ELE VAI FILTRAR QUEM ENTRA E QUEM PASSA DIRETO.
+// Portal do revendedor (site separado): sem loja, por isso antes do tenantResolver
+app.use(['/api/portal-revenda', '/portal-revenda'], globalLimiter, portalRevendaRoutes);
+
 app.use(CAMINHOS_LOGIN, loginLimiter); // 🔒 limite estrito de login antes do router
 app.use(['/api/tenants/register', '/tenants/register'], registerTenantLimiter); // 🔒 limite estrito de cadastro de tenant
 app.use('/api', globalLimiter, tenantResolver, apiRoutes);
@@ -853,6 +961,9 @@ setTimeout(() => {
 
         // 🟢 INICIA O CRON GLOBAL DE PEDIDOS DO IFOOD
         initIfoodPollingCron();
+
+        // FATURAS E BLOQUEIOS DA REVENDA
+        initRevendaCron();
         console.log("✅ Sistema Multi-Tenant de Polling do iFood ativado.");
         
         // 🟢 RESTAURADOR AUTOMÁTICO DE SESSÕES DO WHATSAPP

@@ -1,4 +1,5 @@
 import cron from 'node-cron';
+import { gerarFaturasDoMes, verificarAtrasos } from './revendaService.js';
 import sharedPrisma from '../config/prisma.js';
 import { syncExternalProducts } from './legacySyncService.js';
 import { renovarTokenMercadoPago } from '../controllers/webhookController.js';
@@ -140,4 +141,22 @@ export const initCron = async (id_tenant) => {
     } catch (error) {
         console.error(`[CRON] Erro fatal no inicializador do Tenant ${id_tenant}:`, error);
     }
+};
+
+// ============================================================================
+// REVENDA: fatura mensal dos revendedores (dia 1, 06:00) e bloqueio por atraso (todo dia, 07:00)
+// ============================================================================
+export const initRevendaCron = () => {
+    cron.schedule('0 6 1 * *', async () => {
+        try {
+            const r = await gerarFaturasDoMes();
+            console.log(`[Revenda] Faturas do mês geradas: ${r.filter(x => x.mudou).length}`);
+        } catch (e) { console.error('[Revenda] Erro ao gerar faturas do mês:', e.message); }
+    });
+    cron.schedule('0 7 * * *', async () => {
+        try {
+            const m = await verificarAtrasos();
+            if (m.length) console.log('[Revenda] Bloqueios atualizados:', JSON.stringify(m));
+        } catch (e) { console.error('[Revenda] Erro ao verificar atrasos:', e.message); }
+    });
 };

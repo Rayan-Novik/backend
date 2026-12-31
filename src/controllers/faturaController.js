@@ -1,6 +1,7 @@
 import axios from 'axios';
 import crypto from 'node:crypto'; 
 import sharedPrisma from '../config/prisma.js';
+import { pagamentoAprovadoRevenda } from '../services/revendaService.js';
 
 const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
 
@@ -141,6 +142,9 @@ export const webhookMercadoPago = async (req, res) => {
                     where: { external_id: externalId }
                 });
 
+                // Não é fatura de loja: pode ser a fatura mensal de um revendedor
+                if (!fatura) await pagamentoAprovadoRevenda(externalId).catch(e => console.error('[Revenda] Erro no webhook:', e.message));
+
                 if (fatura && fatura.status !== "PAGO") {
                     const novoVencimento = new Date();
                     novoVencimento.setDate(novoVencimento.getDate() + 30); // Libera mais 30 dias
@@ -200,11 +204,27 @@ export const getStatusAssinatura = async (req, res) => {
     try {
         const loja = await prisma.tenants.findUnique({
             where: { id: req.tenantId },
-            select: { id: true, status_assinatura: true, data_vencimento: true, plano: true }
+            select: { id: true, status_assinatura: true, data_vencimento: true, plano: true, id_revendedor: true }
         });
 
         if (!loja) {
             return res.status(404).json({ message: "Loja não encontrada." });
+        }
+
+        // Loja de revenda: quem cobra é o revendedor; a Azun cobra o revendedor
+        if (loja.id_revendedor) {
+            const r = await prisma.revendedores.findUnique({
+                where: { id: loja.id_revendedor },
+                select: { nome: true, telefone: true, email: true, bloqueado: true }
+            });
+            if (r) {
+                return res.json({
+                    status_assinatura: r.bloqueado ? 'BLOQUEADA' : 'ATIVO',
+                    data_vencimento: null,
+                    plano: loja.plano,
+                    revenda: { nome: r.nome, telefone: r.telefone, email: r.email, bloqueado: r.bloqueado }
+                });
+            }
         }
 
         let statusAtual = loja.status_assinatura;

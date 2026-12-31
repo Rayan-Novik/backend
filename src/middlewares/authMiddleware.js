@@ -1,4 +1,5 @@
 import jwt from 'jsonwebtoken';
+import { registrarUso, registrarAcoesDoSuporte, fecharExpirados } from '../services/suporteRevendaService.js';
 import sharedPrisma from '../config/prisma.js';
 
 const prisma = sharedPrisma; // conexão única compartilhada (config/prisma.js)
@@ -66,6 +67,41 @@ export const protect = async (req, res, next) => {
             // e exigindo sessao_token válido sempre que o banco possuir sessão ativa.
             const rawId = decoded.id_usuario ?? decoded.id;
             const tipoToken = decoded.tipo || (rawId === 'DONO' ? 'DONO' : (sessaoTokenDoToken ? 'STAFF' : 'CLIENTE'));
+
+            // ==============================================================
+            // SUPORTE DO REVENDEDOR: entra na loja como o dono, por tempo limitado,
+            // só se a loja autorizou e com o acesso registrado (pode ser encerrado pela loja)
+            // ==============================================================
+            if (tipoToken === 'SUPORTE_REVENDA') {
+                const acesso = await prisma.revenda_suporte_acessos.findUnique({
+                    where: { id: Number(decoded.id_acesso) },
+                    include: { revendedor: { select: { id: true, nome: true, ativo: true, status: true } }, loja: true }
+                });
+                const loja = acesso?.loja;
+                const valido = acesso && !acesso.encerrado_em && acesso.expira_em > new Date()
+                    && acesso.id_tenant === req.tenantId && loja?.ativo
+                    && loja.id_revendedor === acesso.id_revendedor && loja.revenda_suporte_autorizado
+                    && acesso.revendedor?.ativo && acesso.revendedor?.status === 'APROVADO';
+                if (!valido) {
+                    if (acesso && !acesso.encerrado_em && acesso.expira_em <= new Date()) await fecharExpirados({ id_tenant: acesso.id_tenant });
+                    return res.status(401).json({ forceLogout: true, message: 'O acesso de suporte terminou ou foi encerrado pela loja.' });
+                }
+                await registrarUso(req, acesso);
+
+                req.user = {
+                    id_usuario: 'DONO',
+                    is_dono: true,
+                    id_tenant: req.tenantId,
+                    nome_completo: `Suporte: ${acesso.revendedor.nome}`,
+                    email: loja.email,
+                    isAdmin: true,
+                    role: 'ADMIN',
+                    cargoNome: 'Suporte do revendedor',
+                    suporte_revenda: { id_acesso: acesso.id, id_revendedor: acesso.id_revendedor },
+                    permissoes: ['ALL', 'DRIVER_APP_ACCESS', 'ENTREGAS_MANAGE', 'ENTREGAS_MAPA_VIEW']
+                };
+                return registrarAcoesDoSuporte(req, res, next);
+            }
 
             // ==============================================================
             // 👑 MÁGICA DO DONO
