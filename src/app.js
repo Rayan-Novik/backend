@@ -19,6 +19,7 @@ import publicApiRoutes from './routes/publicApiRoutes.js';
 import errorHandler from './middlewares/errorHandler.js';
 import corsMiddleware from './middlewares/corsMiddleware.js';
 import portalRevendaRoutes from './routes/portalRevendaRoutes.js';
+import saasMarketingWebhookRoutes from './routes/saasMarketingWebhookRoutes.js';
 import { handleAbacateWebhook } from './controllers/webhookController.js';
 
 // 🟢 IMPORTANDO A FUNÇÃO DE RESTAURAÇÃO DE SESSÃO
@@ -102,7 +103,11 @@ app.use(helmet({
     xFrameOptions: false, 
 }));
 app.use(corsMiddleware);
-app.use(express.json({ limit: '50mb' }));
+app.use(express.json({
+    limit: '50mb',
+    // Guarda o corpo cru só do webhook da Meta (assinatura X-Hub-Signature-256)
+    verify: (req, res, buf) => { if (req.originalUrl.includes('saas-marketing-webhook')) req.rawBody = buf; },
+}));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 // Captura requisições com JSON malformado e evita logar exceções de sintaxe
@@ -933,6 +938,8 @@ app.post(['/api/impressoras/fila/:jobId/ack', '/impressoras/fila/:jobId/ack'], (
 // APLICA O LIMITER AQUI. ELE VAI FILTRAR QUEM ENTRA E QUEM PASSA DIRETO.
 // Portal do revendedor (site separado): sem loja, por isso antes do tenantResolver
 app.use(['/api/portal-revenda', '/portal-revenda'], globalLimiter, portalRevendaRoutes);
+// Webhook da Meta do Marketing da Gestão SaaS (sem loja)
+app.use(['/api/saas-marketing-webhook', '/saas-marketing-webhook', '/api/saas-marketing-publico'], globalLimiter, saasMarketingWebhookRoutes);
 
 app.use(CAMINHOS_LOGIN, loginLimiter); // 🔒 limite estrito de login antes do router
 app.use(['/api/tenants/register', '/tenants/register'], registerTenantLimiter); // 🔒 limite estrito de cadastro de tenant

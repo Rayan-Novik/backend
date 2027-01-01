@@ -1,6 +1,9 @@
 import 'dotenv/config';
 import { server } from './app.js'; 
 import { initCron } from './services/cronManager.js';
+import { iniciarWhatsappMarketing } from './services/marketing/zapoMarketing.js';
+import { iniciarFilaDisparos } from './services/marketing/disparosMarketing.js';
+import { publicarAgendados } from './services/marketing/metaMarketing.js';
 
 const PORT = process.env.SERVER_PORT || 5000;
 
@@ -11,4 +14,9 @@ server.listen(PORT, async () => {
   
   // 🔥 1. INICIA O AGENDADOR (CRON JOBS)
   initCron();
+
+  // 📣 Marketing da Gestão SaaS: WhatsApp (Zapo), fila de disparos e posts agendados da Meta
+  iniciarWhatsappMarketing();
+  iniciarFilaDisparos();
+  setInterval(() => publicarAgendados().catch(() => {}), 60_000);
 });

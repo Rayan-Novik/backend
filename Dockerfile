@@ -21,7 +21,7 @@ RUN curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local
 WORKDIR /app
 
 # 3. Cache e instalacao das dependencias Node.js
-COPY package*.json ./
+COPY package*.json .npmrc ./
 RUN npm install
 
 # 4. Copia todo o codigo-fonte

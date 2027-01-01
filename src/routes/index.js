@@ -32,6 +32,7 @@ import cupomRoutes from './cupomRoutes.js';
 import footerRoutes from './footerRoutes.js';
 import emailSettingsRoutes from './emailSettingsRoutes.js';
 import marketingRoutes from './marketingRoutes.js';
+import saasMarketingRoutes from './saasMarketingRoutes.js';
 import publicRoutes from './publicRoutes.js';
 import fornecedorRoutes from './fornecedorRoutes.js';
 import automationRoutes from './automationRoutes.js';
@@ -122,6 +123,7 @@ router.use('/cupons', cupomRoutes);
 router.use('/footer', footerRoutes);
 router.use('/config', emailSettingsRoutes);
 router.use('/marketing', exigirModuloNoPlano('MARKETING'), marketingRoutes);
+router.use('/saas-marketing', saasMarketingRoutes); // Gestão SaaS (só loja master)
 router.use('/public', publicRoutes);
 router.use('/fornecedores', exigirModuloNoPlano('FORNECEDORES'), fornecedorRoutes);
 router.use('/automation', automationRoutes);

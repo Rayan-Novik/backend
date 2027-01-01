@@ -2976,3 +2976,118 @@ model fiscal_nfse {
   @@index([id_pedido])
   @@map("fiscal_nfse")
 }
+
+// ===== Marketing da Gestão SaaS (loja master) =====
+model mkt_contatos {
+  id                Int          @id @default(autoincrement())
+  id_externo        String?      @db.VarChar(60)
+  nome              String?      @db.VarChar(160)
+  primeiro_nome     String?      @db.VarChar(80)
+  ultimo_nome       String?      @db.VarChar(80)
+  telefone          String       @unique(map: "uq_mkt_contatos_telefone") @db.VarChar(20)
+  email             String?      @db.VarChar(160)
+  cpf_criptografado String?      @db.VarChar(255)
+  data_nascimento   DateTime?    @db.Date
+  empresa           String?      @db.VarChar(160)
+  carteira          String?      @db.VarChar(120)
+  etiquetas         String?      @db.VarChar(500)
+  etapa             String       @default("NOVO") @db.VarChar(20)
+  origem            String       @default("IMPORTACAO") @db.VarChar(20)
+  observacao        String?      @db.Text
+  optout            Boolean      @default(false)
+  optout_em         DateTime?    @db.DateTime(3)
+  ultima_interacao  DateTime?    @db.DateTime(3)
+  setor              String?      @db.VarChar(20)
+  atendimento        String       @default("ENCERRADO") @db.VarChar(20)
+  atendente          String?      @db.VarChar(120)
+  nao_lidas          Int          @default(0)
+  ultima_mensagem    String?      @db.VarChar(300)
+  ultima_mensagem_em DateTime?    @db.DateTime(3)
+  ultima_campanha_em DateTime?    @db.DateTime(3)
+  criado_em         DateTime     @default(now()) @db.DateTime(3)
+  atualizado_em     DateTime     @default(now()) @updatedAt @db.DateTime(3)
+  envios            mkt_envios[]
+
+  @@index([etapa], map: "idx_mkt_contatos_etapa")
+  @@index([atendimento, setor, ultima_mensagem_em], map: "idx_mkt_contatos_atendimento")
+}
+
+model mkt_campanhas {
+  id              Int          @id @default(autoincrement())
+  nome            String       @db.VarChar(120)
+  mensagem        String       @db.Text
+  imagem_url      String?      @db.VarChar(500)
+  filtro          Json?
+  status          String       @default("RASCUNHO") @db.VarChar(20)
+  intervalo_min_s Int          @default(20)
+  intervalo_max_s Int          @default(60)
+  limite_dia      Int          @default(150)
+  agendada_para   DateTime?    @db.DateTime(3)
+  total           Int          @default(0)
+  enviados        Int          @default(0)
+  erros           Int          @default(0)
+  criado_em       DateTime     @default(now()) @db.DateTime(3)
+  atualizado_em   DateTime     @default(now()) @updatedAt @db.DateTime(3)
+  envios          mkt_envios[]
+}
+
+model mkt_envios {
+  id          Int           @id @default(autoincrement())
+  id_campanha Int
+  id_contato  Int
+  status      String        @default("PENDENTE") @db.VarChar(20)
+  erro        String?       @db.VarChar(255)
+  wa_id       String?       @db.VarChar(120)
+  enviado_em  DateTime?     @db.DateTime(3)
+  campanha    mkt_campanhas @relation(fields: [id_campanha], references: [id], onDelete: Cascade, map: "fk_mkt_envios_campanha")
+  contato     mkt_contatos  @relation(fields: [id_contato], references: [id], onDelete: Cascade, map: "fk_mkt_envios_contato")
+
+  @@unique([id_campanha, id_contato], map: "uq_mkt_envios_campanha_contato")
+  @@index([id_campanha, status], map: "idx_mkt_envios_status")
+  @@index([enviado_em], map: "idx_mkt_envios_data")
+  @@index([id_contato], map: "fk_mkt_envios_contato")
+}
+
+model mkt_posts {
+  id            Int       @id @default(autoincrement())
+  legenda       String    @db.Text
+  imagem_url    String    @db.VarChar(500)
+  redes         String    @default("facebook,instagram") @db.VarChar(40)
+  agendado_para DateTime? @db.DateTime(3)
+  status        String    @default("RASCUNHO") @db.VarChar(20)
+  fb_post_id    String?   @db.VarChar(80)
+  ig_media_id   String?   @db.VarChar(80)
+  origem        String?   @db.VarChar(20)
+  tema          String?   @db.VarChar(150)
+  erro          String?   @db.VarChar(500)
+  publicado_em  DateTime? @db.DateTime(3)
+  criado_em     DateTime  @default(now()) @db.DateTime(3)
+
+  @@index([status, agendado_para], map: "idx_mkt_posts_status")
+}
+
+model mkt_midias {
+  id          Int      @id @default(autoincrement())
+  chave       String   @unique @db.VarChar(40)
+  id_contato  Int?
+  tipo        String   @db.VarChar(20)
+  mime        String   @db.VarChar(100)
+  nome        String?  @db.VarChar(200)
+  tamanho     Int      @default(0)
+  dados       Bytes    @db.LongBlob
+  transcricao String?  @db.Text
+  criado_em   DateTime @default(now()) @db.DateTime(3)
+
+  @@index([id_contato, criado_em], map: "idx_mkt_midias_contato")
+}
+
+model mkt_imagens {
+  id        Int      @id @default(autoincrement())
+  chave     String   @unique @db.VarChar(40)
+  mime      String   @default("image/jpeg") @db.VarChar(30)
+  dados     Bytes    @db.LongBlob
+  largura   Int?
+  altura    Int?
+  origem    String   @default("IA") @db.VarChar(20)
+  criado_em DateTime @default(now()) @db.DateTime(3)
+}
