@@ -3,6 +3,7 @@ import multer from 'multer';
 
 // Middlewares
 import { protect } from '../middlewares/authMiddleware.js';
+import { requirePermission } from '../middlewares/permissionMiddleware.js';
 import { injectFiscalTenant } from '../modules/fiscal/shared/tenantHelper.js';
 
 // Controllers Nativos de Configuração e Operações do Pedido/XML
@@ -44,6 +45,29 @@ const router = express.Router();
 
 // Aplica autenticação e injeção de tenant fiscal em todas as rotas
 router.use(protect, injectFiscalTenant);
+
+// Quem pode mudar o quê no fiscal (ver continua só com login).
+// - Cancelar, carta de correção, corrigir e inutilizar: FISCAL_CANCELAR
+// - Emitir (NF-e, NFS-e, crédito/débito, reenviar): FISCAL_EMITIR
+//   O caixa do PDV web emite a NFC-e da venda por /saida e /notas/:id/emitir: vale também PDV_ACCESS
+// - Entrada de nota do fornecedor: ESTOQUE_MANAGE
+// - O resto (certificado, empresa, séries, cenários, regras, tabelas...): FISCAL_MANAGE
+// O dono pode tudo; FISCAL_MANAGE pode tudo do fiscal.
+const ROTA_CANCELAR = /\/(cancelar|inutilizar|descartar|cce|corrigir-data|corrigir-impostos)(\/|$)/;
+const ROTA_EMITIR = /^\/(nfe\/emitir|nfce\/emitir|nfse\/(emitir|previa|[^/]+\/consultar$)|notas\/(credito-debito|especial|[^/]+\/reenviar$)|regras\/calcular-item|contador\/|destinatarios(\/|$))/;
+const ROTA_EMITIR_PDV = /^\/(saida\/|notas\/[^/]+\/emitir$)/;
+const ROTA_ESTOQUE = /^\/entrada\//;
+router.use((req, res, next) => {
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
+    const caminho = req.path;
+    let exigidas;
+    if (ROTA_CANCELAR.test(caminho)) exigidas = ['FISCAL_CANCELAR'];
+    else if (ROTA_EMITIR_PDV.test(caminho)) exigidas = ['FISCAL_EMITIR', 'PDV_ACCESS'];
+    else if (ROTA_EMITIR.test(caminho)) exigidas = ['FISCAL_EMITIR'];
+    else if (ROTA_ESTOQUE.test(caminho)) exigidas = ['ESTOQUE_MANAGE'];
+    else exigidas = [];
+    return requirePermission([...exigidas, 'FISCAL_MANAGE'])(req, res, next);
+});
 
 // 🔒 SEGURANÇA: o módulo fiscal expõe certificado digital (A1), CSC e emissão
 // de notas. Clientes finais da loja (role CLIENTE) não podem acessá-lo. Dono,

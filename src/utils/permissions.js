@@ -21,6 +21,22 @@ export const PERMISSIONS = {
 
     // APP GESTOR (CELULAR)
     GESTOR_APP_ACCESS: 'Entrar no App Gestor (celular)',
+    GESTOR_RESUMO: 'App Gestor: resumo de vendas da loja',
+    GESTOR_MEUS_PEDIDOS: 'App Gestor: pedidos do vendedor',
+    GESTOR_PEDIDOS_ONLINE: 'App Gestor: pedidos online',
+    GESTOR_VENDER: 'App Gestor: vender no balcão e usar o caixa',
+    GESTOR_MESAS: 'App Gestor: mesas e comandas',
+    GESTOR_VENDAS: 'App Gestor: vendas do caixa',
+    GESTOR_NOTAS: 'App Gestor: emitir nota fiscal e nota de serviço',
+    GESTOR_PRODUTOS: 'App Gestor: produtos',
+    GESTOR_ESTOQUE: 'App Gestor: entrada de nota do fornecedor',
+    GESTOR_ENTREGAS: 'App Gestor: mapa das entregas',
+    GESTOR_EQUIPE: 'App Gestor: equipe',
+
+    // NOTAS FISCAIS
+    FISCAL_EMITIR: 'Emitir notas fiscais (NF-e, NFS-e, crédito e débito)',
+    FISCAL_CANCELAR: 'Cancelar, corrigir e inutilizar notas fiscais',
+    FISCAL_MANAGE: 'Configurar o fiscal (certificado, séries, tributação)',
 
     // ENTREGAS (já usadas pelas telas e rotas, faltavam aqui e eram apagadas ao salvar o cargo)
     PDV_ENTREGAS_MAPA: 'Visualizar Mapa de Entregas no PDV Desktop',

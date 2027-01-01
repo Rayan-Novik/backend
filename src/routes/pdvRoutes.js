@@ -76,7 +76,7 @@ router.post('/venda/cancelar', protect, requirePermission('PDV_ACCESS'), cancela
 router.post('/venda/:id_pedido/emitir-fiscal', protect, requirePermission('PDV_ACCESS'), emitirNotaDeVendaPDV);
 // Nota da venda: NFC-e, NF-e ou NFS-e (PDV web e Gestor)
 router.get('/venda/:id_pedido/notas', protect, requirePermission('PDV_ACCESS'), opcoesNotaVenda);
-router.post('/venda/:id_pedido/nota', protect, requirePermission('PDV_ACCESS'), emitirNotaVenda);
+router.post('/venda/:id_pedido/nota', protect, requirePermission('PDV_ACCESS'), requirePermission(['FISCAL_EMITIR', 'FISCAL_MANAGE']), emitirNotaVenda);
 router.get('/notas/clientes', protect, requirePermission('PDV_ACCESS'), clientesDaNota);
 router.get('/notas/:id/pdf', protect, requirePermission('PDV_ACCESS'), pdfNotaVenda);
 router.get('/vendas', protect, requirePermission('PDV_ACCESS'), getHistoricoVendas);
