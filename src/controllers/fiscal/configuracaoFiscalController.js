@@ -4,6 +4,7 @@ import { encrypt, decrypt } from '../../modules/fiscal/shared/encryption.js';
 import { getTenantId } from '../../modules/fiscal/shared/tenantHelper.js';
 import { getSefazUrl } from '../../modules/fiscal/notas/sefaz-urls.js';
 import { enviarSefaz } from '../../modules/fiscal/notas/sefaz-client.js';
+import { ambienteDaLoja } from '../../modules/fiscal/shared/ambiente.js';
 
 const mapCrt = (crtInput) => {
     const validos = ['SIMPLES_NACIONAL', 'SIMPLES_NACIONAL_EXCESSO', 'REGIME_NORMAL', 'LUCRO_PRESUMIDO', 'LUCRO_REAL'];
@@ -446,7 +447,8 @@ export const testarConexaoSefaz = async (req, res) => {
         const pfxBuffer = Buffer.from(pfxBase64, 'base64');
 
         const uf = estab.uf || empresa.uf || 'AM';
-        const ambiente = 2;
+        // Consulta o status no ambiente que a loja usa (teste ou produção). É só consulta: não emite nada.
+        const ambiente = await ambienteDaLoja(tenant_id);
         const cUFMap = {
             RO: '11', AC: '12', AM: '13', RR: '14', PA: '15', AP: '16', TO: '17',
             MA: '21', PI: '22', CE: '23', RN: '24', PB: '25', PE: '26', AL: '27', SE: '28', BA: '29',

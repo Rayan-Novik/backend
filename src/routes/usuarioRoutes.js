@@ -80,6 +80,18 @@ router.route('/staff/me/perfil')
     .put(protect, updateFuncionarioProfile);
 
 // 🟢 GET: Exige apenas EQUIPE_VIEW (Permite que o usuário veja a lista da equipe)
+// Permissões atuais de quem está logado (o App Gestor usa para mostrar só o que o cargo permite)
+router.get('/minhas-permissoes', protect, (req, res) => {
+    const u = req.user || {};
+    let p = u.permissoes || [];
+    if (typeof p === 'string') { try { p = JSON.parse(p); } catch (_) { p = []; } }
+    res.json({
+        dono: !!(u.is_dono || u.isAdmin || u.role === 'ADMIN'),
+        nome: u.nome_completo || null,
+        cargo: u.cargoNome || u.cargos?.nome || null,
+        permissoes: Array.isArray(p) ? p : [],
+    });
+});
 router.get('/staff', protect, requirePermission('EQUIPE_VIEW'), getAllFuncionarios);
 
 // 🔴 POST: Exige EQUIPE_MANAGE (Apenas quem edita pode cadastrar)

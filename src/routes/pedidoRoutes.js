@@ -26,7 +26,7 @@ import {
 
 import { protect } from '../middlewares/authMiddleware.js';
 import { requirePermission } from '../middlewares/permissionMiddleware.js';
-import { criarPedidoManual, getConfigPedidoManual } from '../controllers/pedidoManualController.js';
+import { criarPedidoManual, getConfigPedidoManual, listarPedidosVendedor, obterPedidoManual, editarPedidoManual } from '../controllers/pedidoManualController.js';
 
 // ==========================================================
 // 1. ROTAS PÚBLICAS DO MOTORISTA (NÃO EXIGEM LOGIN)
@@ -48,8 +48,12 @@ router.post('/', protect, criarPedido);                  // Criar um novo pedido
 // ==========================================================
 // Lista todos os pedidos da loja (Requer permissão de VISUALIZAR)
 // Pedido manual pelo painel (tela Novo pedido)
-router.get('/manual/config', protect, requirePermission('PEDIDOS_MANAGE'), getConfigPedidoManual);
-router.post('/manual', protect, requirePermission('PEDIDOS_MANAGE'), criarPedidoManual);
+// Vendedor (PEDIDOS_CRIAR) também cria; editar pedido aberto pede PEDIDOS_EDITAR (ou PEDIDOS_MANAGE)
+router.get('/manual/config', protect, requirePermission(['PEDIDOS_MANAGE', 'PEDIDOS_CRIAR']), getConfigPedidoManual);
+router.post('/manual', protect, requirePermission(['PEDIDOS_MANAGE', 'PEDIDOS_CRIAR']), criarPedidoManual);
+router.get('/vendedor', protect, requirePermission(['PEDIDOS_MANAGE', 'PEDIDOS_CRIAR', 'PEDIDOS_EDITAR']), listarPedidosVendedor);
+router.get('/manual/:id', protect, requirePermission(['PEDIDOS_MANAGE', 'PEDIDOS_CRIAR', 'PEDIDOS_EDITAR']), obterPedidoManual);
+router.put('/manual/:id', protect, requirePermission(['PEDIDOS_MANAGE', 'PEDIDOS_EDITAR']), editarPedidoManual);
 router.get('/', protect, requirePermission('PEDIDOS_VIEW'), getAllPedidos);
 
 router.get('/novos/count', protect, requirePermission('PEDIDOS_VIEW'), getNovosPedidosCount);

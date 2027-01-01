@@ -100,6 +100,8 @@ model pedidos {
   codigo_rastreio       String?  @db.VarChar(255)
   id_cupom_utilizado    Int?
   canal_venda           String   @default("ecommerce") @db.VarChar(50)
+  id_vendedor           Int?
+  vendedor_nome         String?  @db.VarChar(120)
   gateway_provider      String   @default("MERCADOPAGO") @db.VarChar(50)
   ifood_order_id        String?  @unique(map: "ifood_order_id") @db.VarChar(255)
   ifood_display_id      String?  @db.VarChar(50)
@@ -143,6 +145,7 @@ model pedidos {
   @@index([id_tenant], map: "fk_pedidos_tenants")
   @@index([id_tenant, data_pedido], map: "idx_pedidos_tenant_data")
   @@index([id_tenant, status_entrega], map: "idx_pedidos_tenant_entrega")
+  @@index([id_tenant, id_vendedor], map: "idx_pedidos_tenant_vendedor")
   @@index([id_tenant, canal_venda], map: "idx_pedidos_tenant_canal")
   @@index([sincronizado_cloud], map: "idx_sync_pedidos")
 }

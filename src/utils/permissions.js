@@ -14,6 +14,18 @@ export const PERMISSIONS = {
     PEDIDOS_VIEW: 'Visualizar Pedidos Online',
     PEDIDOS_MANAGE: 'Despachar / Editar Status de Pedidos',
     CLIENTES_MANAGE: 'Gerenciar Clientes',
+    PEDIDOS_CRIAR: 'Criar pedidos (vendedor)',
+    PEDIDOS_EDITAR: 'Editar pedidos abertos',
+    PEDIDOS_TODOS: 'Ver e editar pedidos de todos os vendedores',
+    PEDIDOS_RECEBER: 'Marcar pedido como pago',
+
+    // APP GESTOR (CELULAR)
+    GESTOR_APP_ACCESS: 'Entrar no App Gestor (celular)',
+
+    // ENTREGAS (já usadas pelas telas e rotas, faltavam aqui e eram apagadas ao salvar o cargo)
+    PDV_ENTREGAS_MAPA: 'Visualizar Mapa de Entregas no PDV Desktop',
+    ENTREGAS_MAPA_VIEW: 'Visualizar Mapa de Entregas & Radar de Motoboys',
+    DRIVER_APP_ACCESS: 'Acesso ao Aplicativo do Entregador',
 
     // PRODUTOS & ESTOQUE
     PRODUTOS_VIEW: 'Visualizar Lista de Produtos',
@@ -54,6 +66,7 @@ export const PERMISSIONS = {
     IFOOD_VIEW: 'Vizualizar as informações do ifood',
     IFOOD_MANAGER: 'Editar/Publicar Produtos & Pedidos',
     IFOOD_SEND: 'Enviar Mensagens para clientes',
+    IFOOD_MANAGE: 'Administrar Pedidos & Produtos Ifood',
 
     // MERCADO LIVRE (***OBS: AINDA PRECISA CONFIGURAR***!!!)
     ML_VIEW: 'Visualizar as Informações do Mercado Livre',
