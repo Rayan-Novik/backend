@@ -130,6 +130,22 @@ export const cancelarRodada = (id) => comTrava(CHAVE_RODADAS, (lista) => {
     return { lista: lista.map((x) => (x.id === id ? novo : x)), retorno: novo };
 });
 
+// Reenvia uma rodada que deu erro: cria outra igual (pode trocar a IA), respeitando a fila
+export const reenviarRodada = (id, { quem, agente } = {}) => comTrava(CHAVE_RODADAS, (lista) => {
+    const r = lista.find((x) => x.id === id);
+    if (!r) { const e = new Error('Rodada não encontrada.'); e.status = 404; throw e; }
+    if (!['ERRO', 'CANCELADA'].includes(r.status)) { const e = new Error('Só dá para reenviar a rodada que deu erro ou foi cancelada.'); e.status = 409; throw e; }
+    const abertas = lista.filter((x) => ['PENDENTE', 'RODANDO'].includes(x.status));
+    const assistente = r.tipo === 'assistente';
+    if (assistente ? abertas.some((x) => x.tipo === 'assistente') : abertas.some((x) => x.tipo !== 'assistente')) {
+        const e = new Error('Já tem uma rodada esperando ou em andamento. Tente de novo quando ela terminar.'); e.status = 409; throw e;
+    }
+    const { id: _i, status: _s, saida: _o, erro: _e, comecou_em: _c, terminou_em: _t, computador: _p, pedido_em: _pe, pedido_por: _pp, reenviada_em: _r, ...resto } = r;
+    const item = { ...resto, id: crypto.randomUUID(), agente: AGENTES.includes(agente) ? agente : r.agente, status: 'PENDENTE', pedido_por: quem || r.pedido_por || null, pedido_em: new Date().toISOString(), reenvio_de: r.id };
+    const nova = lista.map((x) => (x.id === id ? { ...x, reenviada_em: item.pedido_em } : x));
+    return { lista: [...nova, item].slice(-50), retorno: item };
+});
+
 export const statusRunner = async () => {
     const row = await prisma.siteConfig.findUnique({ where: { chave: CHAVE_RUNNER } });
     const v = paraObjeto(row?.valor) || {};

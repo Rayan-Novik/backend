@@ -19,7 +19,7 @@ import { lerConfigMidias, salvarConfigMidias, testarGroq, lerMidia, retranscreve
 import { aparelhoDoToken, gerarCodigo, listarAparelhos, removerAparelho } from '../services/marketing/appSaas.js';
 import { renovarAssinaturaManual } from '../controllers/tenantController.js';
 import { pedirAoAssistente, verPedido, listarPedidos, decidirAcao, avisosDesde, NOMES_AGENTE } from '../services/marketing/assistente.js';
-import { atualizarTextoMidia, lerFila, decidirRascunho, lerConversa, lerRodadas, pedirRodada, cancelarRodada, statusRunner, AGENTES } from '../services/marketing/vendasIA.js';
+import { atualizarTextoMidia, lerFila, decidirRascunho, lerConversa, lerRodadas, pedirRodada, cancelarRodada, reenviarRodada, statusRunner, AGENTES } from '../services/marketing/vendasIA.js';
 import { lerConfigAtendimento, salvarConfigAtendimento, registrarSaida, SETOR_IDS, SITUACOES, menuTexto } from '../services/marketing/atendimento.js';
 
 const prisma = sharedPrisma;
@@ -746,6 +746,14 @@ router.post('/ia/abordagem', async (req, res) => {
         });
         res.status(201).json({ contato, rodada });
     } catch (e) { erro(res, e.status || 500, e.status === 409 ? 'O vendedor IA está ocupado com outra rodada. Tente de novo em 1 minuto.' : e.message); }
+});
+
+router.post('/ia/rodadas/:id/reenviar', async (req, res) => {
+    const runner = await statusRunner();
+    if (!runner.ligado) return erro(res, 409, 'O programa do vendedor IA não está ligado no seu computador.');
+    const agente = AGENTES.includes(req.body?.agente) ? req.body.agente : undefined;
+    if (agente && !runner.agentes.includes(agente)) return erro(res, 409, `O ${agente === 'claude' ? 'Claude Code' : 'Antigravity'} não foi encontrado no computador do programa.`);
+    try { res.status(201).json(await reenviarRodada(String(req.params.id), { quem: req.user?.nome_completo || 'Dono', agente })); } catch (e) { erro(res, e.status || 500, e.message); }
 });
 
 router.post('/ia/rodadas/:id/cancelar', async (req, res) => {

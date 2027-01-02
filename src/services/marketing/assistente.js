@@ -58,6 +58,7 @@ export const listarPedidos = async () => {
     return rodadas.map((r) => ({
         id: r.id, nome: NOMES_AGENTE[r.agente] || r.agente, pedido: r.tarefa, status: r.status, pedido_em: r.pedido_em,
         resposta: r.status === 'CONCLUIDA' ? respostaFalada(r.saida) : null, erro: r.erro || null,
+        agente: r.agente, reenviada_em: r.reenviada_em || null,
         acoes: acoes.filter((a) => a.id_rodada === r.id),
     }));
 };
